@@ -239,6 +239,10 @@ object Engine {
       )
     }
     if (granted) ensureWearables()
+    // Standby is remembered: after an update or a restart it comes back on by itself.
+    if (granted && !_state.value.standby && prefs().getBoolean("standby", false)) {
+      setStandby(true, quiet = true)
+    }
   }
 
   /** The SDK may only be touched after Bluetooth permission is granted. */
@@ -504,8 +508,12 @@ object Engine {
    * Must be switched on from the screen: the background service has to start while the app is
    * visible to be allowed to use the microphone later, when a gesture starts the conversation.
    */
-  fun setStandby(value: Boolean) {
+  fun setStandby(value: Boolean) = setStandby(value, quiet = false)
+
+  /** [quiet]: re-arming at app start, so a missing pair of glasses is not an error. */
+  private fun setStandby(value: Boolean, quiet: Boolean) {
     if (value == _state.value.standby) return
+    if (!quiet) prefs().edit().putBoolean("standby", value).apply()
     if (!value) {
       MediaWatch.stop()
       update { it.copy(standby = false, standbyAudio = "") }
@@ -521,12 +529,16 @@ object Engine {
       return
     }
     // Standby follows one audio device, so a car or other headphones cannot set it off.
-    val glasses = MediaWatch.bluetoothOutputs(app).firstOrNull()
+    val glasses =
+        MediaWatch.bluetoothOutputs(app).firstOrNull() ?: MediaWatch.bluetoothRoute(app)
     if (glasses == null) {
+      if (quiet) return
+      log("Standby: no Bluetooth audio output among ${MediaWatch.describeOutputs(app)}")
       fail("Put the glasses on first: standby follows the Bluetooth audio device in use now")
       return
     }
     if (!MediaWatch.start(app, _state.value.triggerPackage.trim(), glasses)) {
+      if (quiet) return
       fail("Standby needs notification access. Grant it with the button under the switch.")
       return
     }

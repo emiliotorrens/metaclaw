@@ -87,6 +87,8 @@ object MediaWatch {
               .getDevices(AudioManager.GET_DEVICES_OUTPUTS)
               .filter {
                 it.type == AudioDeviceInfo.TYPE_BLUETOOTH_A2DP ||
+                    // While a call-audio link is up the glasses may only show up as SCO.
+                    it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
                     it.type == AudioDeviceInfo.TYPE_BLE_HEADSET ||
                     it.type == AudioDeviceInfo.TYPE_BLE_SPEAKER
               }
@@ -97,8 +99,19 @@ object MediaWatch {
         .getOrDefault(emptyList())
   }
 
+  /** Every output device as "type:name", for the log when standby cannot find the glasses. */
+  fun describeOutputs(context: Context): String {
+    val audio = context.getSystemService(AudioManager::class.java)
+    return runCatching {
+          audio.getDevices(AudioManager.GET_DEVICES_OUTPUTS).joinToString {
+            "${it.type}:${it.productName}"
+          }
+        }
+        .getOrDefault("?")
+  }
+
   /** The Bluetooth device Android has selected for music, or null when it is not Bluetooth. */
-  private fun bluetoothRoute(context: Context): String? =
+  fun bluetoothRoute(context: Context): String? =
       runCatching {
             val route =
                 context
