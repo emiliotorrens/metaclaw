@@ -66,6 +66,31 @@ hears *clo*, *clau*, *claus*… and "hey" comes back as *ey* or *hei*. The app f
 matching, so "Oye, Claus, ¿qué hora es?" works in one go, at the cost of more battery and,
 depending on the phone, audio going to Google's recognizer.
 
+### Switching between MetaClaw and Meta AI from the temple (standby)
+
+The glasses cannot open a third-party app, but a long press on the temple can be set to start
+music. **Standby (experimental)**, inherited from Tupo Vision, uses that as a switch:
+
+1. Meta AI → your glasses → gestures → long press → **Music**, with **Spotify** (change the
+   package in the setting if you use another player).
+2. In MetaClaw, tap **Start** once and give the camera *Always allow* in Meta AI.
+3. MetaClaw → Settings → **Standby**, with the glasses on and connected. Android asks for
+   notification access; it is only used to see when the music app starts playing.
+
+With the **phone locked** (or the screen off), a long press starts MetaClaw (rising beep) and the
+next one stops it (falling beep) so "Hey Meta" is back. With the phone unlocked a music start is
+taken as you playing music on purpose and ignored. While standby is on, the long press no longer
+plays music.
+
+### Known limits
+
+- **Capture button.** While MetaClaw holds the camera session, the button on the glasses does not
+  take photos or videos. Meta's toolkit (1.0.1) receives the request and drops it; apps cannot
+  see it. Stop MetaClaw (long press with standby, Stop, or wait for the two-minute rest) and the
+  button works again.
+- **Voice.** Answers use the phone's text-to-speech; "Male voice" picks a male system voice when
+  the phone has one (the chosen voice is shown in the log).
+
 ## What you need
 
 - Ray-Ban Meta glasses paired with the **Meta AI** app, with **Developer Mode** on
