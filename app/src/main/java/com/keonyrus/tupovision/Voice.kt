@@ -209,9 +209,94 @@ object AudioRouter {
   @Volatile private var keepAliveToken: Any? = null
 
   private var onHeadset = false
+  // While set, the call-audio track plays the thinking chime instead of silence.
+  @Volatile private var thinking = false
+  @Volatile private var chimePos = 0
 
   val isRouted: Boolean
     get() = routed
+
+  /**
+   * Starts or stops the soft looping "still thinking" cue. With call audio up it rides the
+   * keep-alive track, so it reaches the glasses on the same path as the voice; otherwise a short
+   * sonification track plays it on its own.
+   */
+  fun setThinking(on: Boolean) {
+    if (on == thinking) return
+    chimePos = 0
+    thinking = on
+    if (on && keepAliveToken == null) startStandaloneChime()
+  }
+
+  /** The next chunk of the chime loop, or the given silence when it is off. */
+  private fun nextChunk(silence: ByteArray): ByteArray {
+    if (!thinking) return silence
+    val loop = Chime.period
+    val out = ByteArray(silence.size)
+    var pos = chimePos
+    for (i in out.indices step 2) {
+      out[i] = loop[pos]
+      out[i + 1] = loop[pos + 1]
+      pos = (pos + 2) % loop.size
+    }
+    chimePos = pos
+    return out
+  }
+
+  private fun startStandaloneChime() {
+    val minSize =
+        AudioTrack.getMinBufferSize(
+            Chime.RATE,
+            AudioFormat.CHANNEL_OUT_MONO,
+            AudioFormat.ENCODING_PCM_16BIT,
+        )
+    if (minSize <= 0) return
+    val track =
+        runCatching {
+              AudioTrack.Builder()
+                  .setAudioAttributes(
+                      AudioAttributes.Builder()
+                          .setUsage(AudioAttributes.USAGE_ASSISTANCE_SONIFICATION)
+                          .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
+                          .build(),
+                  )
+                  .setAudioFormat(
+                      AudioFormat.Builder()
+                          .setSampleRate(Chime.RATE)
+                          .setEncoding(AudioFormat.ENCODING_PCM_16BIT)
+                          .setChannelMask(AudioFormat.CHANNEL_OUT_MONO)
+                          .build(),
+                  )
+                  .setBufferSizeInBytes(minSize * 2)
+                  .setTransferMode(AudioTrack.MODE_STREAM)
+                  .build()
+            }
+            .getOrNull() ?: return
+    if (track.state != AudioTrack.STATE_INITIALIZED) {
+      track.release()
+      return
+    }
+    Thread(
+            {
+              val chunk = ByteArray(Chime.RATE / 50 * 2)
+              try {
+                track.play()
+                // Hands over to the keep-alive track if call audio comes up meanwhile.
+                while (thinking && keepAliveToken == null) {
+                  if (track.write(nextChunk(chunk), 0, chunk.size) < 0) break
+                }
+              } catch (e: Exception) {
+                // Nothing to recover: the cue is only a courtesy.
+              } finally {
+                runCatching { track.stop() }
+                track.release()
+              }
+            },
+            "thinking-chime",
+        )
+        .apply { isDaemon = true }
+        .start()
+  }
 
   /**
    * Call-style audio for a live two-way conversation. Uses the glasses when [preferHeadset] is set
@@ -284,6 +369,7 @@ object AudioRouter {
   fun disable(context: Context) {
     if (!routed) return
     keepAliveToken = null
+    thinking = false
     val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     runCatching { audio.clearCommunicationDevice() }
     runCatching { audio.mode = previousMode }
@@ -340,7 +426,7 @@ object AudioRouter {
               try {
                 track.play()
                 while (keepAliveToken === token) {
-                  if (track.write(silence, 0, silence.size) < 0) break
+                  if (track.write(nextChunk(silence), 0, silence.size) < 0) break
                 }
               } catch (e: Exception) {
                 // The track died with the route; the next enable() starts a new one.

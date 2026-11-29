@@ -1,0 +1,35 @@
+package com.keonyrus.tupovision
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+
+class ChimeTest {
+  private fun samples(): ShortArray {
+    val b = Chime.render()
+    return ShortArray(b.size / 2) { i ->
+      ((b[2 * i].toInt() and 0xff) or (b[2 * i + 1].toInt() shl 8)).toShort()
+    }
+  }
+
+  @Test
+  fun loopIsWholeSamplesAtTheCallRate() {
+    val b = Chime.render()
+    assertEquals(0, b.size % 2)
+    assertEquals(Chime.RATE * 16 / 10, b.size / 2)
+  }
+
+  @Test
+  fun staysQuiet() {
+    val peak = samples().maxOf { kotlin.math.abs(it.toInt()) }
+    assertTrue("peak $peak", peak in 1500..(Short.MAX_VALUE / 3))
+  }
+
+  @Test
+  fun endsInSilenceSoTheLoopDoesNotClick() {
+    val s = samples()
+    val tail = s.takeLast(Chime.RATE / 2)
+    assertTrue(tail.all { kotlin.math.abs(it.toInt()) < 50 })
+    assertTrue(kotlin.math.abs(s[0].toInt()) < 50)
+  }
+}

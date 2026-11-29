@@ -39,6 +39,7 @@ import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.awaitCancellation
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
@@ -131,14 +132,14 @@ object Engine {
   private const val GEMINI_KEY = "gemini_api_key"
   private const val CLAW_TOKEN = "claw_bridge_token"
   private const val DEFAULT_WAKE = "hey claw, oye claw"
-  // If the agent has not answered by then, say a short filler so silence is not mistaken for a hang.
-  private const val CLAW_FILLER_MS = 2500L
+  // If the agent has not answered by then, say a short "let me see" and start the thinking chime.
+  // Quick answers arrive before it and skip both.
+  private const val CLAW_FILLER_MS = 1200L
   // MetaClaw: after this long without a question the glasses microphone is released. While the
   // app holds it as a Bluetooth call, the glasses do not answer "Hey Meta".
   private const val CLAW_IDLE_REST_MS = 2L * 60L * 1000L
-  // Long answers (web searches) keep a short "still working" cue going so the wait never feels hung.
-  private const val CLAW_KEEPALIVE_FIRST_MS = 8000L
-  private const val CLAW_KEEPALIVE_EVERY_MS = 6500L
+  // One spoken "still on it" for very long waits, so a hang is told apart from a slow web search.
+  private const val CLAW_SLOW_NOTICE_MS = 30_000L
   // Lighter than the per-question frame: one of these goes up every second.
   private const val LIVE_JPEG_QUALITY = 65
 
@@ -1177,19 +1178,26 @@ object Engine {
     }
     val filler =
         scope.launch {
-          delay(CLAW_FILLER_MS)
-          tts?.speak(fillerPhrase())
-          delay(CLAW_KEEPALIVE_FIRST_MS - CLAW_FILLER_MS)
-          var n = 0
-          while (true) {
-            tts?.speak(keepAlivePhrase(n++))
-            delay(CLAW_KEEPALIVE_EVERY_MS)
+          try {
+            delay(CLAW_FILLER_MS)
+            tts?.speak(fillerPhrase(fillerCount++))
+            awaitSpeechEnd()
+            AudioRouter.setThinking(true)
+            delay(CLAW_SLOW_NOTICE_MS - CLAW_FILLER_MS)
+            AudioRouter.setThinking(false)
+            tts?.speak(slowNoticePhrase())
+            awaitSpeechEnd()
+            AudioRouter.setThinking(true)
+            awaitCancellation()
+          } finally {
+            AudioRouter.setThinking(false)
           }
         }
     try {
       val where = if (settings.shareLocation) PhoneLocation.current(app) else null
       val answer = Claw.ask(settings.clawUrl, token, question, speechLanguage(), jpeg, where)
       filler.cancel()
+      AudioRouter.setThinking(false)
       awaitSpeechEnd()
       val latency = SystemClock.elapsedRealtime() - startedAt
       update { it.copy(phase = Phase.SPEAKING, answer = answer, latencyMs = latency) }
@@ -1199,9 +1207,11 @@ object Engine {
       awaitSpeechEnd()
     } catch (e: CancellationException) {
       filler.cancel()
+      AudioRouter.setThinking(false)
       throw e
     } catch (e: Exception) {
       filler.cancel()
+      AudioRouter.setThinking(false)
       val unauthorized = e is ClawException && e.status == 401
       fail(if (unauthorized) "Bridge rejected the token" else "Bridge request failed: ${e.message}")
       tts?.speak(spokenError(false))
@@ -1226,16 +1236,20 @@ object Engine {
           RegexOption.IGNORE_CASE,
       )
 
-  private fun fillerPhrase(): String =
-      if (speechLanguage().startsWith("es", ignoreCase = true)) "Un momento." else "One moment."
+  private var fillerCount = 0
 
-  private fun keepAlivePhrase(n: Int): String {
+  /** Varied so the same words are not heard before every answer. */
+  private fun fillerPhrase(n: Int): String {
     val phrases =
         if (speechLanguage().startsWith("es", ignoreCase = true))
-            listOf("Sigo buscando.", "Ya casi.", "Sigo con ello.")
-        else listOf("Still working on it.", "Almost there.", "Still on it.")
+            listOf("Vale, voy a ver.", "Un momento.", "A ver.", "Déjame mirar.")
+        else listOf("Okay, let me see.", "One moment.", "Let me check.", "Let me look.")
     return phrases[n % phrases.size]
   }
+
+  private fun slowNoticePhrase(): String =
+      if (speechLanguage().startsWith("es", ignoreCase = true)) "Está tardando, sigo con ello."
+      else "This is taking a while, still on it."
 
   /** Spoken in the recognition language; the text-to-speech voice cannot read another one. */
   private fun spokenError(limit: Boolean): String {
