@@ -99,6 +99,8 @@ data class UiState(
     val offlineWake: Boolean = true,
     /** Prefer a male text-to-speech voice, like the agentring phone line. */
     val maleVoice: Boolean = true,
+    /** MetaClaw: close the glasses session after two minutes without questions, for Hey Meta. */
+    val idleRest: Boolean = true,
     /** Send where the phone is with each question to your agent. */
     val shareLocation: Boolean = true,
     /** False when the APK was built without the wake-word model. */
@@ -209,6 +211,7 @@ object Engine {
           clawTokenSet = SecureStore.get(app, CLAW_TOKEN) != null,
           offlineWake = prefs.getBoolean("offline_wake", true),
           maleVoice = prefs.getBoolean("male_voice", true),
+          idleRest = prefs.getBoolean("idle_rest", true),
           shareLocation = prefs.getBoolean("share_location", true),
           offlineWakeAvailable = Hotword(app).available(),
           bargeIn = prefs.getBoolean("barge_in", true),
@@ -415,6 +418,13 @@ object Engine {
   fun setShareLocation(value: Boolean) {
     update { it.copy(shareLocation = value) }
     prefs().edit().putBoolean("share_location", value).apply()
+  }
+
+  fun setIdleRest(value: Boolean) {
+    update { it.copy(idleRest = value) }
+    prefs().edit().putBoolean("idle_rest", value).apply()
+    // Counting starts now, so switching it on mid-conversation does not rest at once.
+    lastActivityAt = SystemClock.elapsedRealtime()
   }
 
   fun setMaleVoice(value: Boolean) {
@@ -826,8 +836,8 @@ object Engine {
           while (voiceActive) {
             delay(5000)
             val busy = turnJob?.isActive == true || tts?.isSpeaking == true
-            if (busy) lastActivityAt = SystemClock.elapsedRealtime()
-            if (!busy && SystemClock.elapsedRealtime() - lastActivityAt >= CLAW_IDLE_REST_MS) {
+            if (busy || !_state.value.idleRest) lastActivityAt = SystemClock.elapsedRealtime()
+            if (!busy && _state.value.idleRest && SystemClock.elapsedRealtime() - lastActivityAt >= CLAW_IDLE_REST_MS) {
               // The glasses keep "Hey Meta" off while any app holds a camera session, so resting
               // closes the session too, not just the microphone.
               log("Resting after ${CLAW_IDLE_REST_MS / 60000} min without questions: the glasses " +

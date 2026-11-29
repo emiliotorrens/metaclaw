@@ -798,6 +798,15 @@ private fun SettingsSection(state: UiState, onNotificationAccess: () -> Unit) {
           enabled = !state.running,
           onChange = { Engine.setMaleVoice(it) },
       )
+      SettingSwitch(
+          title = "Rest after 2 min idle",
+          subtitle =
+              "Closes the glasses session after two minutes without questions so “Hey Meta” works " +
+                  "again. Not needed if you switch with the standby gesture.",
+          checked = state.idleRest,
+          enabled = true,
+          onChange = { Engine.setIdleRest(it) },
+      )
     }
     OutlinedTextField(
         value = state.wakeWord,

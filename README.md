@@ -7,7 +7,8 @@ picture from the glasses camera goes along with the question.
 MetaClaw listens for its own wake phrase, but while a MetaClaw conversation is running the glasses
 do not answer "Hey Meta": they keep it off while an app holds a camera session with them (pausing
 with a temple tap is not enough). So after two minutes without a question MetaClaw rests: it
-closes the session and "Hey Meta" works again. Tap **Listen** in the app or in its notification
+closes the session and "Hey Meta" works again. (Switch "Rest after 2 min idle" off if you
+switch with the standby gesture instead.) Tap **Listen** in the app or in its notification
 (or use the standby gesture) to bring it back; reconnecting takes a few seconds, and the
 conversation with your agent carries on. Listen from the notification needs camera access set to
 *Always allow* in Meta AI.
