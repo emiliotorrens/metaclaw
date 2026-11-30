@@ -13,6 +13,13 @@ import android.content.pm.ServiceInfo
 import android.os.IBinder
 import android.os.PowerManager
 import android.util.Log
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 
 /**
  * Keeps the conversation alive with the screen off: a foreground service with a notification and a
@@ -26,6 +33,7 @@ class KeepAliveService : Service() {
     private const val NOTIFICATION_ID = 1001
     private const val ACTION_STOP = "com.keonyrus.tupovision.STOP"
     private const val ACTION_LISTEN = "com.keonyrus.tupovision.LISTEN"
+    private const val ACTION_STOP_TALKING = "com.keonyrus.tupovision.STOP_TALKING"
     private const val WAKELOCK_TAG = "TupoVision::Conversation"
     // Backstop for a leaked lock; the normal release is in releaseWakeLock().
     private const val WAKELOCK_TIMEOUT_MS = 3L * 60L * 60L * 1000L
@@ -47,19 +55,54 @@ class KeepAliveService : Service() {
   }
 
   private var wakeLock: PowerManager.WakeLock? = null
+  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+  private var watching = false
+
+  /** What the notification says and offers depends on whether the conversation is on. */
+  private data class Shown(
+      val running: Boolean,
+      val resting: Boolean,
+      val standby: Boolean,
+      val idleRest: Boolean,
+  )
+
+  private fun shown(): Shown =
+      Engine.state.value.let { Shown(it.running, it.resting, it.standby, it.idleRest) }
+
+  /** Rebuilds the notification whenever the conversation starts, stops, rests or settings change. */
+  private fun watchState() {
+    if (watching) return
+    watching = true
+    scope.launch {
+      Engine.state
+          .map { Shown(it.running, it.resting, it.standby, it.idleRest) }
+          .distinctUntilChanged()
+          .collect { current ->
+            runCatching {
+              getSystemService(NotificationManager::class.java)
+                  .notify(NOTIFICATION_ID, buildNotification(current))
+            }
+          }
+    }
+  }
 
   override fun onBind(intent: Intent?): IBinder? = null
 
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     try {
-      startForeground(NOTIFICATION_ID, buildNotification(), serviceTypes())
+      startForeground(NOTIFICATION_ID, buildNotification(shown()), serviceTypes())
     } catch (e: Exception) {
       Log.e(TAG, "Could not enter the foreground", e)
       stopSelf()
       return START_NOT_STICKY
     }
+    watchState()
     if (intent?.action == ACTION_LISTEN) {
       Engine.resumeListening()
+      return START_NOT_STICKY
+    }
+    if (intent?.action == ACTION_STOP_TALKING) {
+      Engine.stop()
       return START_NOT_STICKY
     }
     if (intent?.action == ACTION_STOP) {
@@ -73,6 +116,7 @@ class KeepAliveService : Service() {
   }
 
   override fun onDestroy() {
+    scope.cancel()
     releaseWakeLock()
     super.onDestroy()
   }
@@ -88,7 +132,7 @@ class KeepAliveService : Service() {
     return types
   }
 
-  private fun buildNotification(): Notification {
+  private fun buildNotification(now: Shown): Notification {
     val manager = getSystemService(NotificationManager::class.java)
     manager.createNotificationChannel(
         NotificationChannel(CHANNEL_ID, "Conversation", NotificationManager.IMPORTANCE_LOW).apply {
@@ -103,17 +147,34 @@ class KeepAliveService : Service() {
                 .addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP),
             PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
         )
-    val listen =
-        PendingIntent.getService(
-            this,
-            1,
-            Intent(this, KeepAliveService::class.java).setAction(ACTION_LISTEN),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
+    fun action(code: Int, label: String, name: String) =
+        Notification.Action.Builder(
+                null,
+                label,
+                PendingIntent.getService(
+                    this,
+                    code,
+                    Intent(this, KeepAliveService::class.java).setAction(name),
+                    PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+                ),
+            )
+            .build()
+    val (title, text) =
+        when {
+          now.running && now.idleRest ->
+              "MetaClaw is listening" to "Say \"oye Claw\". Rests after 2 min without questions."
+          now.running -> "MetaClaw is listening" to "Say \"oye Claw\"."
+          now.resting -> "MetaClaw is resting" to "Hey Meta works. Listen brings Claw back."
+          now.standby -> "MetaClaw standby" to "Long press the temple to start."
+          else -> "MetaClaw" to "Starting…"
+        }
     return Notification.Builder(this, CHANNEL_ID)
-        .setContentTitle("MetaClaw is running")
-        .setContentText("Rests after 2 min without questions so Hey Meta works. Listen brings it back.")
-        .addAction(Notification.Action.Builder(null, "Listen", listen).build())
+        .setContentTitle(title)
+        .setContentText(text)
+        .addAction(
+            if (now.running) action(2, "Stop", ACTION_STOP_TALKING)
+            else action(1, "Listen", ACTION_LISTEN)
+        )
         .setSmallIcon(R.drawable.ic_stat)
         .setOngoing(true)
         .setContentIntent(open)

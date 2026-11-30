@@ -11,7 +11,8 @@ closes the session and "Hey Meta" works again. (Switch "Rest after 2 min idle" o
 switch with the standby gesture instead.) Tap **Listen** in the app or in its notification
 (or use the standby gesture) to bring it back; reconnecting takes a few seconds, and the
 conversation with your agent carries on. Listen from the notification needs camera access set to
-*Always allow* in Meta AI.
+*Always allow* in Meta AI. The notification follows the state: **Stop** while MetaClaw is listening,
+**Listen** while it rests or waits in standby.
 
 <p align="center"><img src="docs/img/screen.png" width="320" alt="MetaClaw main screen"></p>
 
