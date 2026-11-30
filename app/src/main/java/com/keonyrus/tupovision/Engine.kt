@@ -130,6 +130,7 @@ object Engine {
   private const val MAX_HISTORY = 6
   private const val MAX_LOG = 200
   private const val PHOTO_TIMEOUT_MS = 3000L
+  private const val SAVE_PHOTO_TIMEOUT_MS = 8000L
   private const val STREAM_WAIT_MS = 10_000L
   private const val GEMINI_KEY = "gemini_api_key"
   private const val CLAW_TOKEN = "claw_bridge_token"
@@ -1054,6 +1055,10 @@ object Engine {
   }
 
   private suspend fun runTurn(question: String) {
+    if (PhotoCommand.matches(question)) {
+      runPhotoTurn(question)
+      return
+    }
     if (_state.value.clawMode) {
       runClawTurn(question)
       return
@@ -1301,6 +1306,92 @@ object Engine {
     if (photoFirst) capturePhotoJpeg()?.let { return it }
     Frames.latestJpeg()?.let { return it }
     return if (photoFirst) null else capturePhotoJpeg()
+  }
+
+  /** "Oye Claw, haz una foto": a full-quality photo into the phone gallery, no agent involved. */
+  private suspend fun runPhotoTurn(question: String) {
+    update { it.copy(phase = Phase.THINKING, question = question, answer = "", partial = "", error = null) }
+    val spanish = speechLanguage().startsWith("es", ignoreCase = true)
+    val saved =
+        withContext(Dispatchers.IO) {
+          val photo = capturePhotoOriginal()
+          val bytes = photo?.first ?: Frames.latestJpeg()
+          val mime = photo?.second ?: "image/jpeg"
+          if (photo == null && bytes != null) log("Photo: camera photo failed, saving a video frame")
+          bytes?.let { b -> savePhoto(b, mime)?.let { b } }
+        }
+    if (saved != null) {
+      beep()
+      val preview = withContext(Dispatchers.Default) { Frames.preview(saved) }
+      val text = if (spanish) "Foto hecha." else "Photo taken."
+      update { it.copy(frame = preview ?: it.frame, answer = text) }
+      tts?.speak(text)
+    } else {
+      val text = if (spanish) "No he podido hacer la foto." else "Could not take the photo."
+      fail("Photo: nothing saved")
+      tts?.speak(text)
+    }
+    awaitSpeechEnd()
+    lastActivityAt = SystemClock.elapsedRealtime()
+    listen()
+  }
+
+  /** The photo as the glasses send it, not scaled down: bytes and MIME type. */
+  private suspend fun capturePhotoOriginal(): Pair<ByteArray, String>? {
+    val video = stream ?: return null
+    if (!streaming) return null
+    var result: Pair<ByteArray, String>? = null
+    withTimeoutOrNull(SAVE_PHOTO_TIMEOUT_MS) {
+      video
+          .capturePhoto()
+          .onSuccess { photo ->
+            result =
+                when (photo) {
+                  is PhotoData.Bitmap -> {
+                    val out = java.io.ByteArrayOutputStream()
+                    photo.bitmap.compress(Bitmap.CompressFormat.JPEG, 95, out)
+                    out.toByteArray() to "image/jpeg"
+                  }
+                  is PhotoData.HEIC -> {
+                    val source = photo.data.duplicate().apply { rewind() }
+                    ByteArray(source.remaining()).also { source.get(it) } to "image/heic"
+                  }
+                }
+          }
+          .onFailure { error, _ -> log("Photo from the glasses: ${error.description}") }
+    }
+    return result
+  }
+
+  /** Pictures/MetaClaw through MediaStore: no storage permission needed on Android 10+. */
+  private fun savePhoto(bytes: ByteArray, mime: String): android.net.Uri? {
+    val stamp = java.text.SimpleDateFormat("yyyyMMdd_HHmmss", java.util.Locale.US).format(java.util.Date())
+    val ext = if (mime == "image/heic") "heic" else "jpg"
+    val values =
+        android.content.ContentValues().apply {
+          put(android.provider.MediaStore.Images.Media.DISPLAY_NAME, "MetaClaw_$stamp.$ext")
+          put(android.provider.MediaStore.Images.Media.MIME_TYPE, mime)
+          put(android.provider.MediaStore.Images.Media.RELATIVE_PATH, "Pictures/MetaClaw")
+          put(android.provider.MediaStore.Images.Media.IS_PENDING, 1)
+        }
+    val resolver = app.contentResolver
+    val uri =
+        runCatching {
+              resolver.insert(android.provider.MediaStore.Images.Media.EXTERNAL_CONTENT_URI, values)
+            }
+            .getOrNull() ?: return null
+    return try {
+      resolver.openOutputStream(uri)?.use { it.write(bytes) } ?: error("no output stream")
+      values.clear()
+      values.put(android.provider.MediaStore.Images.Media.IS_PENDING, 0)
+      resolver.update(uri, values, null, null)
+      log("Photo saved: Pictures/MetaClaw/MetaClaw_$stamp.$ext (${bytes.size / 1024} KB)")
+      uri
+    } catch (e: Exception) {
+      runCatching { resolver.delete(uri, null, null) }
+      log("Photo: could not save: ${e.message}")
+      null
+    }
   }
 
   private suspend fun capturePhotoJpeg(): ByteArray? {

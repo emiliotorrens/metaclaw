@@ -83,6 +83,14 @@ next one stops it (falling beep) so "Hey Meta" is back. With the phone unlocked 
 taken as you playing music on purpose and ignored. While standby is on, the long press no longer
 plays music.
 
+### Taking photos by voice
+
+Say *"oye Claw, haz una foto"* (or *"hey Claw, take a photo"*). The glasses take a full-quality
+photo, MetaClaw saves it to the phone gallery in **Pictures/MetaClaw**, beeps and says *"Foto
+hecha"*. The agent is not asked and the conversation goes on. Only the short command counts:
+*"haz una foto y dime qué pone"* still goes to your agent with the picture. Photos land in the
+phone gallery, not in the Meta AI gallery: the Wearables kit gives no way to put them there.
+
 ### Known limits
 
 - **Capture button.** While MetaClaw holds the camera session, the button on the glasses does not
