@@ -84,6 +84,13 @@ next one stops it (falling beep) so "Hey Meta" is back. With the phone unlocked 
 taken as you playing music on purpose and ignored. While standby is on, the long press no longer
 plays music.
 
+**Single tap instead (experimental).** Switch on **Standby: single tap** before Standby and
+a single tap on the temple starts MetaClaw, with no music app and no notification access. While
+MetaClaw is stopped or resting it holds the play button with a moment of silence, the way
+[GlassTap](https://github.com/hyperchat99999/glasstap) (MIT) does; music you play takes the button
+back, and it is taken again after 30 quiet seconds. While MetaClaw runs, a tap still pauses it;
+stop with Stop, the rest or Meta's own gestures.
+
 ### Taking photos by voice
 
 Say *"oye Claw, haz una foto"* (or *"hey Claw, take a photo"*). The glasses take a full-quality

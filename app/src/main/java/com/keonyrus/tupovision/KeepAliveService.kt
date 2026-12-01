@@ -165,7 +165,9 @@ class KeepAliveService : Service() {
               "MetaClaw is listening" to "Say \"oye Claw\". Rests after 2 min without questions."
           now.running -> "MetaClaw is listening" to "Say \"oye Claw\"."
           now.resting -> "MetaClaw is resting" to "Hey Meta works. Listen brings Claw back."
-          now.standby -> "MetaClaw standby" to "Long press the temple to start."
+          now.standby ->
+              "MetaClaw standby" to
+                  (if (now.tapStandby) "Tap the temple to start." else "Long press the temple to start.")
           else -> "MetaClaw" to "Starting…"
         }
     return Notification.Builder(this, CHANNEL_ID)

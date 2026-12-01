@@ -722,7 +722,18 @@ private fun SettingsSection(state: UiState, onNotificationAccess: () -> Unit) {
         enabled = true,
         onChange = { Engine.setStandby(it) },
     )
-    if (!state.mediaAccess) {
+    SettingSwitch(
+        title = "Standby: single tap (experimental)",
+        subtitle =
+            "Start MetaClaw with one tap on the temple instead of the long press, no music app " +
+                "or notification access needed. While MetaClaw is stopped it holds the play " +
+                "button with a moment of silence; music you play takes it back. Stopping stays " +
+                "with the long press, Stop or the rest. Change with standby off.",
+        checked = state.tapStandby,
+        enabled = !state.standby,
+        onChange = { Engine.setTapStandby(it) },
+    )
+    if (!state.tapStandby && !state.mediaAccess) {
       OutlinedButton(onClick = onNotificationAccess) { Text("Grant notification access") }
       Text(
           "Android only lets an app see which music app is playing with this access. MetaClaw " +
@@ -732,15 +743,17 @@ private fun SettingsSection(state: UiState, onNotificationAccess: () -> Unit) {
           color = Muted,
       )
     }
-    OutlinedTextField(
-        value = state.triggerPackage,
-        onValueChange = { Engine.setTriggerPackage(it.trim()) },
-        label = { Text("Standby music app (package)") },
-        supportingText = { Text("Spotify is com.spotify.music. Change with standby off.") },
-        singleLine = true,
-        enabled = !state.standby,
-        modifier = Modifier.fillMaxWidth(),
-    )
+    if (!state.tapStandby) {
+      OutlinedTextField(
+          value = state.triggerPackage,
+          onValueChange = { Engine.setTriggerPackage(it.trim()) },
+          label = { Text("Standby music app (package)") },
+          supportingText = { Text("Spotify is com.spotify.music. Change with standby off.") },
+          singleLine = true,
+          enabled = !state.standby,
+          modifier = Modifier.fillMaxWidth(),
+      )
+    }
     SettingSwitch(
         title = "Glasses microphone",
         subtitle = "Turn off if the glasses hear worse than the phone. The phone listens then.",

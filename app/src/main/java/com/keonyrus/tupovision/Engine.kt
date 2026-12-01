@@ -115,6 +115,8 @@ data class UiState(
     /** Whether the user has granted the access needed to watch other apps' media sessions. */
     val mediaAccess: Boolean = false,
     val triggerPackage: String = MediaWatch.DEFAULT_TRIGGER,
+    /** Standby starts from a single tap on the temple instead of the music-app long press. */
+    val tapStandby: Boolean = false,
     val log: List<String> = emptyList(),
 )
 
@@ -218,6 +220,7 @@ object Engine {
           bargeIn = prefs.getBoolean("barge_in", true),
           triggerPackage =
               prefs.getString("trigger_package", null) ?: MediaWatch.DEFAULT_TRIGGER,
+          tapStandby = prefs.getBoolean("tap_standby", false),
       )
     }
     refreshEnvironment()
@@ -500,6 +503,13 @@ object Engine {
     log("Gemini key deleted")
   }
 
+  /** Change with standby off: the two ways to listen for the glasses are set up differently. */
+  fun setTapStandby(value: Boolean) {
+    if (_state.value.standby) return
+    update { it.copy(tapStandby = value) }
+    prefs().edit().putBoolean("tap_standby", value).apply()
+  }
+
   fun setTriggerPackage(value: String) {
     update { it.copy(triggerPackage = value) }
     prefs().edit().putString("trigger_package", value).apply()
@@ -517,6 +527,7 @@ object Engine {
     if (!quiet) prefs().edit().putBoolean("standby", value).apply()
     if (!value) {
       MediaWatch.stop()
+      TapWatch.stop()
       update { it.copy(standby = false, standbyAudio = "") }
       if (!_state.value.running && serviceStarted) {
         KeepAliveService.stop(app)
@@ -538,7 +549,8 @@ object Engine {
       fail("Put the glasses on first: standby follows the Bluetooth audio device in use now")
       return
     }
-    if (!MediaWatch.start(app, _state.value.triggerPackage.trim(), glasses)) {
+    val tap = _state.value.tapStandby
+    if (!tap && !MediaWatch.start(app, _state.value.triggerPackage.trim(), glasses)) {
       if (quiet) return
       fail("Standby needs notification access. Grant it with the button under the switch.")
       return
@@ -551,8 +563,13 @@ object Engine {
       fail("Could not start standby: ${e.message}")
       return
     }
+    if (tap) TapWatch.start(app)
     update { it.copy(standby = true, standbyAudio = glasses) }
-    log("Standby on, watching ${_state.value.triggerPackage.trim()} while music goes to $glasses")
+    if (tap) {
+      log("Standby on: a single tap on the temple starts MetaClaw ($glasses)")
+    } else {
+      log("Standby on, watching ${_state.value.triggerPackage.trim()} while music goes to $glasses")
+    }
   }
 
   /** Called when the standby gesture arrives from the glasses. */
