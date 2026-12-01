@@ -64,10 +64,11 @@ class KeepAliveService : Service() {
       val resting: Boolean,
       val standby: Boolean,
       val idleRest: Boolean,
+      val tapStandby: Boolean,
   )
 
   private fun shown(): Shown =
-      Engine.state.value.let { Shown(it.running, it.resting, it.standby, it.idleRest) }
+      Engine.state.value.let { Shown(it.running, it.resting, it.standby, it.idleRest, it.tapStandby) }
 
   /** Rebuilds the notification whenever the conversation starts, stops, rests or settings change. */
   private fun watchState() {
@@ -75,7 +76,7 @@ class KeepAliveService : Service() {
     watching = true
     scope.launch {
       Engine.state
-          .map { Shown(it.running, it.resting, it.standby, it.idleRest) }
+          .map { Shown(it.running, it.resting, it.standby, it.idleRest, it.tapStandby) }
           .distinctUntilChanged()
           .collect { current ->
             runCatching {
