@@ -16,7 +16,7 @@ class ChimeTest {
   fun loopIsWholeSamplesAtTheCallRate() {
     val b = Chime.render()
     assertEquals(0, b.size % 2)
-    assertEquals(Chime.RATE * 16 / 10, b.size / 2)
+    assertEquals(Chime.RATE * Chime.PERIOD_MS / 1000, b.size / 2)
   }
 
   @Test

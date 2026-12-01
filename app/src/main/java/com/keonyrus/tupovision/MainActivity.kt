@@ -820,6 +820,15 @@ private fun SettingsSection(state: UiState, onNotificationAccess: () -> Unit) {
           enabled = true,
           onChange = { Engine.setIdleRest(it) },
       )
+      SettingSwitch(
+          title = "Keep listening after answers",
+          subtitle =
+              "For 8 seconds after each answer you can ask again without “oye Claw”. A pip " +
+                  "tells you it is listening.",
+          checked = state.followUp,
+          enabled = true,
+          onChange = { Engine.setFollowUp(it) },
+      )
     }
     OutlinedTextField(
         value = state.wakeWord,

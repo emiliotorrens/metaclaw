@@ -101,6 +101,8 @@ data class UiState(
     val maleVoice: Boolean = true,
     /** MetaClaw: close the glasses session after two minutes without questions, for Hey Meta. */
     val idleRest: Boolean = true,
+    /** MetaClaw: after an answer, listen a few seconds for a follow-up without the wake phrase. */
+    val followUp: Boolean = true,
     /** Send where the phone is with each question to your agent. */
     val shareLocation: Boolean = true,
     /** False when the APK was built without the wake-word model. */
@@ -143,6 +145,8 @@ object Engine {
   // MetaClaw: after this long without a question the glasses microphone is released. While the
   // app holds it as a Bluetooth call, the glasses do not answer "Hey Meta".
   private const val CLAW_IDLE_REST_MS = 2L * 60L * 1000L
+  // How long it keeps listening for a follow-up after an answer, without the wake phrase.
+  private const val CLAW_FOLLOW_UP_MS = 8000L
   // One spoken "still on it" for very long waits, so a hang is told apart from a slow web search.
   private const val CLAW_SLOW_NOTICE_MS = 30_000L
   // Lighter than the per-question frame: one of these goes up every second.
@@ -182,6 +186,8 @@ object Engine {
   private var hotword: Hotword? = null
   private var wakeJob: Job? = null
   private var wokeOffline = false
+  // Open after an answer: the next thing you say goes to the agent without the wake phrase.
+  private var followUpJob: Job? = null
   // Set when the offline model failed this session; speech recognition takes over until restart.
   private var offlineWakeBroken = false
   private val history = ArrayDeque<Turn>()
@@ -215,6 +221,7 @@ object Engine {
           offlineWake = prefs.getBoolean("offline_wake", true),
           maleVoice = prefs.getBoolean("male_voice", true),
           idleRest = prefs.getBoolean("idle_rest", true),
+          followUp = prefs.getBoolean("follow_up", true),
           shareLocation = prefs.getBoolean("share_location", true),
           offlineWakeAvailable = Hotword(app).available(),
           bargeIn = prefs.getBoolean("barge_in", true),
@@ -426,6 +433,11 @@ object Engine {
   fun setShareLocation(value: Boolean) {
     update { it.copy(shareLocation = value) }
     prefs().edit().putBoolean("share_location", value).apply()
+  }
+
+  fun setFollowUp(value: Boolean) {
+    update { it.copy(followUp = value) }
+    prefs().edit().putBoolean("follow_up", value).apply()
   }
 
   fun setIdleRest(value: Boolean) {
@@ -855,6 +867,12 @@ object Engine {
         shutdown()
         return@launch
       }
+      // Said every time it comes back (screen, notification, temple gesture), so you know it
+      // is listening without looking at the phone.
+      if (settings.clawMode && voiceActive) {
+        tts?.speak(activePhrase())
+        awaitSpeechEnd()
+      }
       if (voiceActive) listen()
     }
   }
@@ -923,6 +941,8 @@ object Engine {
 
   private fun listen() {
     if (!voiceActive) return
+    followUpJob?.cancel()
+    followUpJob = null
     wokeOffline = false
     if (useOfflineWake()) {
       listenForWake()
@@ -967,6 +987,37 @@ object Engine {
           startRecognizer()
         }
   }
+
+  /**
+   * After an answer: speech recognition straight away, no wake phrase, for [CLAW_FOLLOW_UP_MS].
+   * If nothing is said by then it goes back to waiting for "oye Claw".
+   */
+  private fun listenFollowUp() {
+    if (!voiceActive) return
+    if (!_state.value.followUp || wakePhrases(_state.value.wakeWord).isEmpty()) {
+      listen()
+      return
+    }
+    log("Listening for a follow-up for ${CLAW_FOLLOW_UP_MS / 1000} s, no wake phrase needed")
+    wokeOffline = true
+    beep()
+    startRecognizer()
+    followUpJob?.cancel()
+    followUpJob =
+        scope.launch {
+          delay(CLAW_FOLLOW_UP_MS)
+          followUpJob = null
+          // Still nothing heard: close the window unless you are halfway through a sentence.
+          if (voiceActive && turnJob?.isActive != true && _state.value.partial.isBlank()) {
+            stt?.cancel()
+            listen()
+          }
+        }
+  }
+
+  private fun activePhrase(): String =
+      if (speechLanguage().startsWith("es", ignoreCase = true)) "MetaClaw activo."
+      else "MetaClaw is on."
 
   /** A short pip so you know it is listening for the question. */
   private fun beep() {
@@ -1020,7 +1071,14 @@ object Engine {
           when (code) {
             // Nobody spoke: just listen again.
             SpeechRecognizer.ERROR_NO_MATCH,
-            SpeechRecognizer.ERROR_SPEECH_TIMEOUT -> listenAfter(150)
+            SpeechRecognizer.ERROR_SPEECH_TIMEOUT ->
+                if (followUpJob?.isActive == true) {
+                  // Still inside the follow-up window: keep listening without the wake phrase.
+                  scope.launch {
+                    delay(150)
+                    if (voiceActive && followUpJob?.isActive == true) startRecognizer()
+                  }
+                } else listenAfter(150)
             SpeechRecognizer.ERROR_RECOGNIZER_BUSY -> {
               stt?.cancel()
               listenAfter(500)
@@ -1039,6 +1097,8 @@ object Engine {
       }
 
   private fun onUtterance(text: String) {
+    followUpJob?.cancel()
+    followUpJob = null
     val heard = text.trim()
     if (heard.isEmpty()) {
       listen()
@@ -1261,7 +1321,7 @@ object Engine {
       tts?.speak(spokenError(false))
       awaitSpeechEnd()
     }
-    listen()
+    listenFollowUp()
   }
 
   /**
@@ -1350,7 +1410,7 @@ object Engine {
     }
     awaitSpeechEnd()
     lastActivityAt = SystemClock.elapsedRealtime()
-    listen()
+    listenFollowUp()
   }
 
   /** The photo as the glasses send it, not scaled down: bytes and MIME type. */
