@@ -49,3 +49,16 @@ opens its own microphone stream; the test uses edge-tts voices instead of macOS 
 
 Copyright (c) 2026 Ghanshyam Paunikar. Used under the MIT License; the full notice is in
 [`licenses/CJ-MIT-LICENSE`](licenses/CJ-MIT-LICENSE).
+
+## Code adapted from Claude Glasses (MIT)
+
+Reading message notifications and answering them through their own "Reply" action, in
+`IncomingMessage` (`MediaWatch.kt`), is adapted from `NotificationWatcher.kt` in Claude Glasses
+by martucc, https://github.com/martucc/rayban-claude (commit `23403fb`). Taken: how the sender and
+the last message are pulled out of a notification, and replying by filling the notification's
+`RemoteInput`. Changed: MetaClaw's own filters (apps, groups, muted names), freshness and
+duplicate checks, the spoken "responde que…" command with read-back and yes/no
+(`MessageRule.kt`), and reading only while the voice is on the glasses.
+
+Copyright (c) 2026 martucc and Claude Glasses contributors. Used under the MIT License; the full
+notice is in [`licenses/ClaudeGlasses-MIT-LICENSE`](licenses/ClaudeGlasses-MIT-LICENSE).

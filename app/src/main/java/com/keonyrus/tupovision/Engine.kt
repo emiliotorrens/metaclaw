@@ -3,6 +3,7 @@ package com.keonyrus.tupovision
 import android.Manifest
 import android.app.Activity
 import android.app.Application
+import android.app.NotificationManager
 import android.content.Context
 import android.content.Intent
 import android.content.SharedPreferences
@@ -119,6 +120,17 @@ data class UiState(
     val triggerPackage: String = MediaWatch.DEFAULT_TRIGGER,
     /** Standby starts from a single tap on the temple instead of the music-app long press. */
     val tapStandby: Boolean = false,
+    /** MetaClaw: read incoming messages aloud in the glasses while it is listening. */
+    val readMessages: Boolean = false,
+    /** Packages whose messages are read, out of [MessageRule.APPS]. */
+    val messageApps: Set<String> = MessageRule.DEFAULT_APPS,
+    val messageGroups: Boolean = false,
+    /** False: only who wrote and from which app, not the text. */
+    val messageText: Boolean = true,
+    /** After a message, "responde que…" answers it, read back and sent only after a yes. */
+    val messageReply: Boolean = true,
+    /** Comma-separated names (people or groups) that are never read. */
+    val messageMuted: String = "",
     val log: List<String> = emptyList(),
 )
 
@@ -147,6 +159,10 @@ object Engine {
   private const val CLAW_IDLE_REST_MS = 2L * 60L * 1000L
   // How long it keeps listening for a follow-up after an answer, without the wake phrase.
   private const val CLAW_FOLLOW_UP_MS = 8000L
+  // Messages waiting to be read while a question is being answered; older ones are dropped.
+  private const val MAX_QUEUED_MESSAGES = 3
+  // A notification posted longer ago than this is an old one shown again, not a new message.
+  private const val MESSAGE_FRESH_MS = 2L * 60L * 1000L
   // One spoken "still on it" for very long waits, so a hang is told apart from a slow web search.
   private const val CLAW_SLOW_NOTICE_MS = 30_000L
   // Lighter than the per-question frame: one of these goes up every second.
@@ -188,6 +204,12 @@ object Engine {
   private var wokeOffline = false
   // Open after an answer: the next thing you say goes to the agent without the wake phrase.
   private var followUpJob: Job? = null
+  // Messages to read aloud, the one just read (open to "responde que…"), and a reply waiting for
+  // its yes. Memory only, and dropped whenever the voice pauses.
+  private val messageQueue = ArrayDeque<IncomingMessage>()
+  private val messagesSeen = ArrayDeque<String>()
+  private var replyTarget: IncomingMessage? = null
+  private var replyDraft: Pair<IncomingMessage, String>? = null
   // Set when the offline model failed this session; speech recognition takes over until restart.
   private var offlineWakeBroken = false
   private val history = ArrayDeque<Turn>()
@@ -228,6 +250,13 @@ object Engine {
           triggerPackage =
               prefs.getString("trigger_package", null) ?: MediaWatch.DEFAULT_TRIGGER,
           tapStandby = prefs.getBoolean("tap_standby", false),
+          readMessages = prefs.getBoolean("read_messages", false),
+          messageApps =
+              prefs.getStringSet("message_apps", null)?.toSet() ?: MessageRule.DEFAULT_APPS,
+          messageGroups = prefs.getBoolean("message_groups", false),
+          messageText = prefs.getBoolean("message_text", true),
+          messageReply = prefs.getBoolean("message_reply", true),
+          messageMuted = prefs.getString("message_muted", "") ?: "",
       )
     }
     refreshEnvironment()
@@ -438,6 +467,38 @@ object Engine {
   fun setFollowUp(value: Boolean) {
     update { it.copy(followUp = value) }
     prefs().edit().putBoolean("follow_up", value).apply()
+  }
+
+  fun setReadMessages(value: Boolean) {
+    update { it.copy(readMessages = value) }
+    prefs().edit().putBoolean("read_messages", value).apply()
+    if (!value) clearMessages()
+  }
+
+  fun setMessageApp(pkg: String, on: Boolean) {
+    val apps = if (on) _state.value.messageApps + pkg else _state.value.messageApps - pkg
+    update { it.copy(messageApps = apps) }
+    prefs().edit().putStringSet("message_apps", apps).apply()
+  }
+
+  fun setMessageGroups(value: Boolean) {
+    update { it.copy(messageGroups = value) }
+    prefs().edit().putBoolean("message_groups", value).apply()
+  }
+
+  fun setMessageText(value: Boolean) {
+    update { it.copy(messageText = value) }
+    prefs().edit().putBoolean("message_text", value).apply()
+  }
+
+  fun setMessageReply(value: Boolean) {
+    update { it.copy(messageReply = value) }
+    prefs().edit().putBoolean("message_reply", value).apply()
+  }
+
+  fun setMessageMuted(value: String) {
+    update { it.copy(messageMuted = value) }
+    prefs().edit().putString("message_muted", value).apply()
   }
 
   fun setIdleRest(value: Boolean) {
@@ -927,6 +988,7 @@ object Engine {
     turnJob = null
     wakeJob?.cancel()
     wakeJob = null
+    clearMessages()
     stt?.cancel()
     tts?.stop()
     // The live session is closed too; its handle lets the next one pick the conversation up.
@@ -944,6 +1006,9 @@ object Engine {
     followUpJob?.cancel()
     followUpJob = null
     wokeOffline = false
+    replyTarget = null
+    replyDraft = null
+    if (readNextMessage()) return
     if (useOfflineWake()) {
       listenForWake()
       return
@@ -992,9 +1057,9 @@ object Engine {
    * After an answer: speech recognition straight away, no wake phrase, for [CLAW_FOLLOW_UP_MS].
    * If nothing is said by then it goes back to waiting for "oye Claw".
    */
-  private fun listenFollowUp() {
+  private fun listenFollowUp(force: Boolean = false) {
     if (!voiceActive) return
-    if (!_state.value.followUp || wakePhrases(_state.value.wakeWord).isEmpty()) {
+    if (!force && (!_state.value.followUp || wakePhrases(_state.value.wakeWord).isEmpty())) {
       listen()
       return
     }
@@ -1010,9 +1075,121 @@ object Engine {
           // Still nothing heard: close the window unless you are halfway through a sentence.
           if (voiceActive && turnJob?.isActive != true && _state.value.partial.isBlank()) {
             stt?.cancel()
-            listen()
+            if (replyDraft != null) {
+              replyDraft = null
+              log("Reply not sent: no yes heard")
+              turnJob = scope.launch {
+                tts?.speak(if (spanish()) "No lo envío." else "Not sent.")
+                awaitSpeechEnd()
+                listen()
+              }
+            } else listen()
           }
         }
+  }
+
+  private fun spanish(): Boolean = speechLanguage().startsWith("es", ignoreCase = true)
+
+  // ---- messages read aloud ----
+
+  /** Cheap check for the notification listener, before it looks inside a notification. */
+  fun wantsMessages(): Boolean {
+    val s = _state.value
+    return voiceActive && s.clawMode && s.readMessages
+  }
+
+  /** From the notification listener, on the main thread. */
+  fun onIncomingMessage(m: IncomingMessage) {
+    val s = _state.value
+    if (!wantsMessages()) return
+    val filter = MessageRule.Filter(s.messageApps, s.messageGroups, MessageRule.parseMuted(s.messageMuted))
+    if (!MessageRule.shouldRead(m.pkg, m.sender, m.group, filter)) return
+    if (System.currentTimeMillis() - m.postedAt > MESSAGE_FRESH_MS) return
+    // Apps post the same message again when the notification is updated.
+    val id = m.key + "\u0000" + m.text
+    if (id in messagesSeen) return
+    messagesSeen.addLast(id)
+    while (messagesSeen.size > 50) messagesSeen.removeFirst()
+    // Only in the glasses: private messages are never read through the phone speaker.
+    if (!AudioRouter.isRouted) {
+      log("Message from ${m.app} not read: the voice is not on the glasses")
+      return
+    }
+    val nm = app.getSystemService(NotificationManager::class.java)
+    if (nm.currentInterruptionFilter > NotificationManager.INTERRUPTION_FILTER_ALL) {
+      log("Message from ${m.app} not read: Do Not Disturb is on")
+      return
+    }
+    val am = app.getSystemService(AudioManager::class.java)
+    if (am.mode == AudioManager.MODE_IN_CALL || am.mode == AudioManager.MODE_RINGTONE) return
+    messageQueue.addLast(m)
+    while (messageQueue.size > MAX_QUEUED_MESSAGES) messageQueue.removeFirst()
+    log("Message from ${m.app} queued")
+    // Read now if it is only waiting for the wake phrase; otherwise after the current answer.
+    val idle = turnJob?.isActive != true && followUpJob?.isActive != true &&
+        tts?.isSpeaking != true && replyDraft == null && !wokeOffline &&
+        _state.value.partial.isBlank()
+    if (idle && _state.value.phase == Phase.LISTENING) {
+      wakeJob?.cancel()
+      wakeJob = null
+      readNextMessage()
+    }
+  }
+
+  /**
+   * Starts reading the oldest queued message. False when there is none to read. Called only when
+   * nothing else is going on: from [listen], usually at the very end of the previous turn.
+   */
+  private fun readNextMessage(): Boolean {
+    if (!voiceActive) return false
+    val m = messageQueue.removeFirstOrNull() ?: return false
+    val s = _state.value
+    stt?.cancel()
+    lastActivityAt = SystemClock.elapsedRealtime()
+    turnJob =
+        scope.launch {
+          update { it.copy(phase = Phase.SPEAKING, partial = "") }
+          tts?.speak(MessageRule.spoken(m.app, m.sender, m.group, if (s.messageText) m.text else null, spanish()))
+          awaitSpeechEnd()
+          log("Read a message from ${m.app}")
+          if (s.messageReply && m.reply != null && messageQueue.isEmpty()) {
+            replyTarget = m
+            listenFollowUp(force = true)
+          } else listen()
+        }
+    return true
+  }
+
+  private suspend fun draftReply(m: IncomingMessage, text: String) {
+    replyDraft = m to text
+    update { it.copy(phase = Phase.SPEAKING, question = text, answer = "", partial = "") }
+    tts?.speak(if (spanish()) "¿Envío a ${m.sender}: $text?" else "Send to ${m.sender}: $text?")
+    awaitSpeechEnd()
+    listenFollowUp(force = true)
+  }
+
+  private suspend fun confirmReply(m: IncomingMessage, text: String, heard: String) {
+    val yes = MessageRule.answer(heard) == true
+    val said =
+        if (!yes) {
+          log("Reply to ${m.app} cancelled")
+          if (spanish()) "Vale, no lo envío." else "OK, not sent."
+        } else if (m.sendReply(app, text)) {
+          log("Reply sent through ${m.app}")
+          if (spanish()) "Enviado." else "Sent."
+        } else {
+          log("Reply to ${m.app} failed: the notification is gone")
+          if (spanish()) "No he podido enviarlo, la notificación ya no está." else "Could not send it."
+        }
+    tts?.speak(said)
+    awaitSpeechEnd()
+    listen()
+  }
+
+  private fun clearMessages() {
+    messageQueue.clear()
+    replyTarget = null
+    replyDraft = null
   }
 
   private fun activePhrase(): String =
@@ -1128,6 +1305,19 @@ object Engine {
       }
     }
     lastActivityAt = SystemClock.elapsedRealtime()
+    replyDraft?.let { (message, text) ->
+      replyDraft = null
+      turnJob = scope.launch { confirmReply(message, text, question) }
+      return
+    }
+    replyTarget?.let { message ->
+      replyTarget = null
+      val text = MessageRule.replyText(question)
+      if (text != null) {
+        turnJob = scope.launch { draftReply(message, text) }
+        return
+      }
+    }
     turnJob = scope.launch { runTurn(question) }
   }
 

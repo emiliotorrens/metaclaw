@@ -1,8 +1,12 @@
 package com.keonyrus.tupovision
 
 import android.app.KeyguardManager
+import android.app.Notification
+import android.app.PendingIntent
+import android.app.RemoteInput
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.MediaRouter
@@ -11,18 +15,94 @@ import android.media.session.MediaController
 import android.media.session.MediaSession
 import android.media.session.MediaSessionManager
 import android.media.session.PlaybackState
+import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
 import android.os.SystemClock
 import android.provider.Settings
 import android.service.notification.NotificationListenerService
+import android.service.notification.StatusBarNotification
 
 /**
- * Exists only so the user can grant this app "notification access", which Android requires before
- * an app may see other apps' media sessions. It reads no notifications.
+ * Holds "notification access". Android requires it before an app may see other apps' media
+ * sessions (standby), and it is how incoming messages reach [Engine.onIncomingMessage] when
+ * "Read messages" is on. With that setting off, every notification is ignored unread.
  */
-class MediaWatchService : NotificationListenerService()
+class MediaWatchService : NotificationListenerService() {
+  override fun onNotificationPosted(sbn: StatusBarNotification) {
+    if (!Engine.wantsMessages()) return
+    val message = runCatching { IncomingMessage.from(this, sbn) }.getOrNull() ?: return
+    Engine.onIncomingMessage(message)
+  }
+}
+
+/**
+ * One message notification, as much of it as the glasses need. Kept in memory only.
+ * Reading it and replying through its own "Reply" action follows NotificationWatcher.kt in
+ * Claude Glasses by martucc (MIT).
+ */
+data class IncomingMessage(
+    val key: String,
+    val pkg: String,
+    val app: String,
+    val sender: String,
+    /** The conversation name for group chats, null for one-to-one chats. */
+    val group: String?,
+    val text: String,
+    val postedAt: Long,
+    val reply: Notification.Action?,
+) {
+  companion object {
+    fun from(context: Context, sbn: StatusBarNotification): IncomingMessage? {
+      if (sbn.packageName == context.packageName || sbn.isOngoing) return null
+      val n = sbn.notification
+      if (n.flags and Notification.FLAG_GROUP_SUMMARY != 0) return null
+      val extras = n.extras
+      val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString()
+      val conversation = extras.getCharSequence(Notification.EXTRA_CONVERSATION_TITLE)?.toString()
+      val isGroup = extras.getBoolean(Notification.EXTRA_IS_GROUP_CONVERSATION, false) || conversation != null
+      @Suppress("DEPRECATION")
+      val last = extras.getParcelableArray(Notification.EXTRA_MESSAGES)?.lastOrNull() as? Bundle
+      val text =
+          last?.getCharSequence("text")?.toString()
+              ?: extras.getCharSequence(Notification.EXTRA_BIG_TEXT)?.toString()
+              ?: extras.getCharSequence(Notification.EXTRA_TEXT)?.toString()
+              ?: return null
+      if (text.isBlank()) return null
+      val sender =
+          (last?.getCharSequence("sender")?.toString()
+              ?: if (isGroup) title?.let { it.substringAfter(": ", it) } else title)
+              ?.takeIf { it.isNotBlank() } ?: return null
+      val group = if (isGroup) (conversation ?: title?.let { it.substringBefore(": ", it) }) else null
+      val reply = n.actions?.firstOrNull { a -> a.remoteInputs?.any { it.allowFreeFormInput } == true }
+      val app =
+          MessageRule.APPS[sbn.packageName]
+              ?: runCatching {
+                    val pm = context.packageManager
+                    pm.getApplicationLabel(pm.getApplicationInfo(sbn.packageName, 0)).toString()
+                  }
+                  .getOrDefault(sbn.packageName)
+      return IncomingMessage(sbn.key, sbn.packageName, app, sender, group, text.trim(), sbn.postTime, reply)
+    }
+  }
+
+  /** Answers through the notification's own "Reply" button. False when it is gone. */
+  fun sendReply(context: Context, text: String): Boolean {
+    val action = reply ?: return false
+    val inputs = action.remoteInputs ?: return false
+    val intent = Intent()
+    val results = Bundle()
+    inputs.forEach { results.putCharSequence(it.resultKey, text) }
+    RemoteInput.addResultsToIntent(inputs, intent, results)
+    return try {
+      action.actionIntent.send(context, 0, intent)
+      true
+    } catch (e: PendingIntent.CanceledException) {
+      false
+    }
+  }
+}
 
 /**
  * Standby: start and stop the conversation from the glasses, phone in a pocket.

@@ -251,9 +251,10 @@ internal fun Screen(
       if (!state.liveMode) ChatGptSection(state, onSignIn)
     }
     SettingsSection(state, onNotificationAccess)
+    if (state.clawMode) MessagesSection(state, onNotificationAccess)
     LogSection(state, onCopyLog)
     Text(
-        "MetaClaw · based on Tupo Vision (MIT). Not a Meta product.",
+        "MetaClaw · based on Tupo Vision (MIT). Messages idea from Claude Glasses (MIT). Not a Meta product.",
         style = MaterialTheme.typography.labelSmall,
         color = Muted,
         textAlign = TextAlign.Center,
@@ -737,7 +738,7 @@ private fun SettingsSection(state: UiState, onNotificationAccess: () -> Unit) {
       OutlinedButton(onClick = onNotificationAccess) { Text("Grant notification access") }
       Text(
           "Android only lets an app see which music app is playing with this access. MetaClaw " +
-              "reads no notifications. If the switch there is greyed out, open " +
+              "reads no notifications unless “Read messages” is on. If the switch there is greyed out, open " +
               "Android Settings → Apps → MetaClaw → ⋮ → Allow restricted settings first.",
           style = MaterialTheme.typography.bodySmall,
           color = Muted,
@@ -840,6 +841,76 @@ private fun SettingsSection(state: UiState, onNotificationAccess: () -> Unit) {
         singleLine = true,
         modifier = Modifier.fillMaxWidth(),
     )
+  }
+}
+
+@Composable
+private fun MessagesSection(state: UiState, onNotificationAccess: () -> Unit) {
+  val summary =
+      if (!state.readMessages) "Off"
+      else state.messageApps.mapNotNull { MessageRule.APPS[it] }.joinToString().ifEmpty { "No apps" }
+  Section("Messages", summary = summary) {
+    SettingSwitch(
+        title = "Read messages in the glasses",
+        subtitle =
+            "While MetaClaw is listening, new messages from the apps below are read aloud in the " +
+                "glasses. Never through the phone speaker, not during a call or with Do Not " +
+                "Disturb on. Nothing is stored or sent to your agent.",
+        checked = state.readMessages,
+        enabled = true,
+        onChange = { Engine.setReadMessages(it) },
+    )
+    if (state.readMessages && !state.mediaAccess) {
+      OutlinedButton(onClick = onNotificationAccess) { Text("Grant notification access") }
+      Text(
+          "Messages reach MetaClaw through notification access. If the switch there is greyed " +
+              "out, open Android Settings → Apps → MetaClaw → ⋮ → Allow restricted settings first.",
+          style = MaterialTheme.typography.bodySmall,
+          color = Muted,
+      )
+    }
+    if (state.readMessages) {
+      MessageRule.APPS.forEach { (pkg, name) ->
+        SettingSwitch(
+            title = name,
+            subtitle = pkg,
+            checked = pkg in state.messageApps,
+            enabled = true,
+            onChange = { Engine.setMessageApp(pkg, it) },
+        )
+      }
+      SettingSwitch(
+          title = "Group chats",
+          subtitle = "Off: only one-to-one chats are read.",
+          checked = state.messageGroups,
+          enabled = true,
+          onChange = { Engine.setMessageGroups(it) },
+      )
+      SettingSwitch(
+          title = "Read the text",
+          subtitle = "Off: only who wrote and from which app.",
+          checked = state.messageText,
+          enabled = true,
+          onChange = { Engine.setMessageText(it) },
+      )
+      SettingSwitch(
+          title = "Reply by voice",
+          subtitle =
+              "Right after a message, say “responde que…” or “dile que…”. MetaClaw reads the " +
+                  "reply back and sends it only after you say “sí”.",
+          checked = state.messageReply,
+          enabled = true,
+          onChange = { Engine.setMessageReply(it) },
+      )
+      OutlinedTextField(
+          value = state.messageMuted,
+          onValueChange = { Engine.setMessageMuted(it) },
+          label = { Text("Never read (comma separated)") },
+          supportingText = { Text("People or group names, e.g. “Banco, Ofertas”. Part of the name is enough.") },
+          singleLine = true,
+          modifier = Modifier.fillMaxWidth(),
+      )
+    }
   }
 }
 

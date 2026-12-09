@@ -82,7 +82,7 @@ music. **Standby (experimental)**, inherited from Tupo Vision, uses that as a sw
    package in the setting if you use another player).
 2. In MetaClaw, tap **Start** once and give the camera *Always allow* in Meta AI.
 3. MetaClaw → Settings → **Standby**, with the glasses on and connected. Android asks for
-   notification access; it is only used to see when the music app starts playing.
+   notification access; for standby it is only used to see when the music app starts playing.
 
 With the **phone locked** (or the screen off), a long press starts MetaClaw (rising beep) and the
 next one stops it (falling beep) so "Hey Meta" is back. With the phone unlocked a music start is
@@ -103,6 +103,22 @@ photo, MetaClaw saves it to the phone gallery in **Pictures/MetaClaw**, beeps an
 hecha"*. The agent is not asked and the conversation goes on. Only the short command counts:
 *"haz una foto y dime qué pone"* still goes to your agent with the picture. Photos land in the
 phone gallery, not in the Meta AI gallery: the Wearables kit gives no way to put them there.
+
+### Messages in the glasses
+
+Optional, off by default: MetaClaw → **Messages** → **Read messages in the glasses**. While
+MetaClaw is listening, a new message is read in the glasses (*"WhatsApp, Ana: llego en cinco
+minutos"*). Right after it you can answer without the wake phrase: *"responde que vale"* or
+*"dile que ya voy"*. MetaClaw reads the reply back and sends it only after a *"sí"*, through the
+notification's own Reply button, so it needs no access to your accounts.
+
+Everything is configurable: which apps (WhatsApp and SMS by default; Telegram, Signal and
+WhatsApp Business can be added), group chats (off by default), whether the text is read or only
+who wrote, voice replies, and names that are never read. Messages are only read through the
+glasses, never the phone speaker, and not during a call or with Do Not Disturb on. They are
+kept in memory only and are not sent to your agent. Uses the same notification access as
+standby. The idea and the notification code come from
+[Claude Glasses](https://github.com/martucc/rayban-claude) (MIT).
 
 ### Known limits
 
@@ -186,6 +202,7 @@ MetaClaw stands on other people's work. Here is exactly what comes from where.
 | [**CJ** / rayban-meta-god-mode](https://github.com/GhanshyamPaunikar/rayban-meta-god-mode) by Ghanshyam Paunikar | MIT | Idea of an own wake word that lives alongside "Hey Meta", and the offline Vosk hotword approach: `Hotword.kt`, `WakeRule.kt`, `tools/wake_test.py` and `scripts/get-wake-model.sh` are **adapted from its code**. Details and its MIT notice in [`NOTICE.md`](NOTICE.md) and [`licenses/CJ-MIT-LICENSE`](licenses/CJ-MIT-LICENSE). |
 | [**Vosk**](https://github.com/alphacep/vosk-api) and its small Spanish model by Alpha Cephei | Apache-2.0 | Offline wake phrase. The library is a Maven dependency; the model is downloaded at build time (pinned SHA-256) and bundled in the APK, not stored in this repository. |
 | [**GlassTap**](https://github.com/hyperchat99999/glasstap) by hyperchat99999 | MIT | Idea of the single-tap standby: holding the glasses' play button with a moment of silence while nothing plays. `TapWatch.kt` is **written from scratch** in Kotlin after reading its approach; no code copied. |
+| [**Claude Glasses**](https://github.com/martucc/rayban-claude) by martucc | MIT | Messages read in the glasses and answered by voice: the notification reading and reply code in `MediaWatch.kt` (`IncomingMessage`) is **adapted from its `NotificationWatcher.kt`**. Filters, spoken reply commands and read-back are MetaClaw's own. Details in [`NOTICE.md`](NOTICE.md) and [`licenses/ClaudeGlasses-MIT-LICENSE`](licenses/ClaudeGlasses-MIT-LICENSE). |
 | [**Visor**](https://github.com/macedonga/visor) by macedonga | AGPL-3.0 | Inspiration only, for the idea of a personal agent in the glasses. **No code copied**, on purpose: Visor is AGPL and works by reverse engineering the glasses protocol; MetaClaw uses Meta's official toolkit instead. |
 | [**agentring**](https://github.com/mutonby/agentring) by mutonby | Apache-2.0 | Not included. Mentioned because it is the voice-call path to the same agent we already use; the bridge prompt follows the same "short answer for speech" idea. |
 | [**OpenClaw**](https://github.com/openclaw/openclaw) | see its repository | Not included. The example agent script calls its CLI. |
