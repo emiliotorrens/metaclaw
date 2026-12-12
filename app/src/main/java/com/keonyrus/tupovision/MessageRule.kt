@@ -19,6 +19,8 @@ object MessageRule {
           "com.google.android.apps.messaging" to "SMS",
           "org.telegram.messenger" to "Telegram",
           "org.thoughtcrime.securesms" to "Signal",
+          "com.Slack" to "Slack",
+          "com.microsoft.teams" to "Teams",
       )
 
   /** Out of the box: one-to-one WhatsApp and SMS. Telegram is off, it is where the agent writes. */

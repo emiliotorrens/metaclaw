@@ -112,8 +112,8 @@ minutos"*). Right after it you can answer without the wake phrase: *"responde qu
 *"dile que ya voy"*. MetaClaw reads the reply back and sends it only after a *"sí"*, through the
 notification's own Reply button, so it needs no access to your accounts.
 
-Everything is configurable: which apps (WhatsApp and SMS by default; Telegram, Signal and
-WhatsApp Business can be added), group chats (off by default), whether the text is read or only
+Everything is configurable: which apps (WhatsApp and SMS by default; Telegram, Signal,
+WhatsApp Business, Slack and Teams can be added; in Slack and Teams a channel counts as a group), group chats (off by default), whether the text is read or only
 who wrote, voice replies, and names that are never read. Messages are only read through the
 glasses, never the phone speaker, and not during a call or with Do Not Disturb on. They are
 kept in memory only and are not sent to your agent. Uses the same notification access as

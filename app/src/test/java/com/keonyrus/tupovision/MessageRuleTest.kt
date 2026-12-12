@@ -74,4 +74,12 @@ class MessageRuleTest {
     assertNull(MessageRule.answer("qué hora es en Tokio ahora mismo"))
     assertNull(MessageRule.answer(""))
   }
+
+  @Test
+  fun workAppsAreListedButOffByDefault() {
+    assertEquals("Slack", MessageRule.APPS["com.Slack"])
+    assertEquals("Teams", MessageRule.APPS["com.microsoft.teams"])
+    assertFalse("com.Slack" in MessageRule.DEFAULT_APPS)
+    assertFalse("com.microsoft.teams" in MessageRule.DEFAULT_APPS)
+  }
 }
