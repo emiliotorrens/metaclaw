@@ -32,4 +32,18 @@ class ChimeTest {
     assertTrue(tail.all { kotlin.math.abs(it.toInt()) < 50 })
     assertTrue(kotlin.math.abs(s[0].toInt()) < 50)
   }
+
+  @Test
+  fun motifsChangeSoItIsNotMonotonous() {
+    val motifs = Chime.notes().filter { it.gain > 0.5 }.groupBy { Math.round(it.start) }
+    assertTrue(motifs.size >= 6)
+    assertTrue(motifs.values.map { m -> m.map { it.midi } }.toSet().size >= 4)
+  }
+
+  @Test
+  fun sameNotesAsAgentring() {
+    // First motifs drawn by agentring's chime.py with the same seed.
+    val first = Chime.notes().filter { it.gain > 0.5 }.take(5).map { it.midi }
+    assertEquals(listOf(69, 74, 72, 74, 72), first)
+  }
 }
