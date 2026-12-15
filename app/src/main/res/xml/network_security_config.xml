@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Plain http is allowed at the platform level so a bridge reached by its Tailscale or LAN IP works
+  without depending on MagicDNS. BridgeUrl refuses http:// to any public host before a request is made.
+-->
+<network-security-config>
+    <base-config cleartextTrafficPermitted="true">
+        <trust-anchors>
+            <certificates src="system" />
+        </trust-anchors>
+    </base-config>
+</network-security-config>

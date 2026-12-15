@@ -183,8 +183,13 @@ Install the APK, then in the app: grant the permissions, link the glasses throug
 under **Your agent** enter the bridge address and token, then tap **Test**. Start the
 conversation, say "hey Claw" or "oye Claw", wait for the beep and ask.
 
-The address has to be **https**: Android blocks plain http to anything but localhost. With
-Tailscale, put the bridge behind its certificate and use the `.ts.net` name:
+Two ways to write the address:
+
+- **Tailscale IP, plain http** (recommended): `http://<tailscale-ip>:8791`. It does not depend on
+  MagicDNS resolving the `.ts.net` name. Plain http is only accepted to a private address (Tailscale
+  100.64.0.0/10, LAN, localhost); the WireGuard tunnel already encrypts it. For any other host the
+  app refuses http before sending anything.
+- **https with the Tailscale certificate**, using the `.ts.net` name:
 
 ```bash
 tailscale serve --bg --https=8443 http://<tailscale-ip>:8791

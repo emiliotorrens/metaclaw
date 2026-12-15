@@ -558,7 +558,7 @@ private fun ClawSection(state: UiState, setupDone: Boolean) {
       OutlinedTextField(
           value = url,
           onValueChange = { url = it },
-          label = { Text("Bridge address (https), e.g. https://my-pc.tailnet.ts.net:8443") },
+          label = { Text("Bridge address, e.g. http://100.x.y.z:8791 or https://my-pc.tailnet.ts.net:8443") },
           singleLine = true,
           enabled = !state.running,
           modifier = Modifier.fillMaxWidth(),

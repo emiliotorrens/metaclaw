@@ -60,6 +60,7 @@ object Claw {
       jpeg: ByteArray?,
       where: Where? = null,
   ): String {
+    BridgeUrl.problem(baseUrl)?.let { throw ClawException(0, it) }
     val body =
         JSONObject()
             .put("question", question)
@@ -94,6 +95,7 @@ object Claw {
   /** Returns null when the bridge answers, or a short reason when it does not. */
   suspend fun check(baseUrl: String, token: String): String? =
       try {
+        BridgeUrl.problem(baseUrl)?.let { return it }
         val request =
             Request.Builder()
                 .url(normalizeUrl(baseUrl) + "/health")
