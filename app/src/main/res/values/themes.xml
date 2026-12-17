@@ -1,6 +1,8 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <style name="Theme.TupoVision" parent="android:Theme.Material.NoActionBar">
-        <item name="android:colorBackground">#0B0D12</item>
+    <style name="Theme.TupoVision" parent="android:Theme.Material.Light.NoActionBar">
+        <item name="android:colorBackground">#F6F4EF</item>
+        <item name="android:windowLightStatusBar">true</item>
+        <item name="android:windowLightNavigationBar">true</item>
     </style>
 </resources>

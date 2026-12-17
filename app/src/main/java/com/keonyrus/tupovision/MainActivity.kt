@@ -10,6 +10,7 @@ import android.os.Bundle
 import android.provider.Settings
 import androidx.activity.ComponentActivity
 import androidx.activity.compose.setContent
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts.RequestMultiplePermissions
 import androidx.compose.foundation.Image
@@ -22,6 +23,7 @@ import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Spacer
@@ -66,7 +68,7 @@ import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
 import androidx.compose.material3.TextButton
-import androidx.compose.material3.darkColorScheme
+import androidx.compose.material3.lightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -92,31 +94,41 @@ import kotlinx.coroutines.suspendCancellableCoroutine
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 
-// MetaClaw palette: deep ink background, warm "claw" orange, mint for done.
-private val Ink = Color(0xFF0B0D12)
-private val Panel = Color(0xFF151922)
-private val PanelHigh = Color(0xFF1D2230)
-private val ClawOrange = Color(0xFFFF7A45)
-private val Mint = Color(0xFF3DDC97)
-private val Sky = Color(0xFF6AA8FF)
-private val Muted = Color(0xFF8A93A6)
+// MetaClaw palette: warm light paper, white cards with a hairline border, "claw" orange accent.
+// Accents are a shade deeper than on a dark theme so text in them stays readable on white.
+private val Ink = Color(0xFFF6F4EF)
+private val Panel = Color(0xFFFFFFFF)
+private val PanelHigh = Color(0xFFF1EEE8)
+private val Text1 = Color(0xFF1C1D21)
+private val Outline = Color(0xFFE3DED5)
+private val ClawOrange = Color(0xFFE0582A)
+private val Mint = Color(0xFF178A5C)
+private val Sky = Color(0xFF2F6BD0)
+private val Muted = Color(0xFF6B6F78)
+private val Speaking = Color(0xFF7C52CC)
 private val Accent = Mint
-private val Warning = Color(0xFFFFB454)
+private val Warning = Color(0xFFB4610A)
+private val CardBorder = BorderStroke(1.dp, Outline)
 
 internal fun previewColors() = MetaClawColors
 
 private val MetaClawColors =
-    darkColorScheme(
+    lightColorScheme(
         primary = ClawOrange,
-        onPrimary = Color(0xFF1A0E08),
+        onPrimary = Color.White,
         secondary = Mint,
+        onSecondary = Color.White,
         background = Ink,
+        onBackground = Text1,
         surface = Panel,
+        onSurface = Text1,
         surfaceVariant = PanelHigh,
         surfaceContainer = Panel,
         surfaceContainerHigh = PanelHigh,
+        surfaceContainerHighest = PanelHigh,
         onSurfaceVariant = Muted,
-        outline = Color(0xFF2E3546),
+        outline = Outline,
+        outlineVariant = Outline,
     )
 
 class MainActivity : ComponentActivity() {
@@ -145,7 +157,12 @@ class MainActivity : ComponentActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    enableEdgeToEdge()
+    // Light background: dark status and navigation bar icons, whatever the phone's own theme is.
+    val clear = android.graphics.Color.TRANSPARENT
+    enableEdgeToEdge(
+        statusBarStyle = SystemBarStyle.light(clear, clear),
+        navigationBarStyle = SystemBarStyle.light(clear, clear),
+    )
     setContent {
       val state by Engine.state.collectAsStateWithLifecycle()
       MaterialTheme(colorScheme = MetaClawColors) {
@@ -271,7 +288,7 @@ private fun Header(state: UiState) {
   ) {
     Box(
         modifier = Modifier.size(40.dp).clip(CircleShape).background(
-            Brush.linearGradient(listOf(ClawOrange, Color(0xFFFFB36B)))),
+            Brush.linearGradient(listOf(ClawOrange, Color(0xFFFF9A5C)))),
         contentAlignment = Alignment.Center,
     ) {
       Text("🐾", fontSize = 20.sp)
@@ -311,7 +328,7 @@ private fun phaseColor(phase: Phase): Color =
       Phase.CONNECTING -> Sky
       Phase.LISTENING -> Mint
       Phase.THINKING -> ClawOrange
-      Phase.SPEAKING -> Color(0xFFB98CFF)
+      Phase.SPEAKING -> Speaking
       Phase.PAUSED -> Warning
     }
 
@@ -367,6 +384,7 @@ private fun ConversationSection(state: UiState, onStart: () -> Unit) {
       modifier = Modifier.fillMaxWidth().animateContentSize(),
       shape = RoundedCornerShape(28.dp),
       colors = CardDefaults.cardColors(containerColor = Panel),
+      border = CardBorder,
   ) {
     Column(
         Modifier.padding(20.dp).fillMaxWidth(),
@@ -421,7 +439,7 @@ private fun ConversationSection(state: UiState, onStart: () -> Unit) {
           shape = RoundedCornerShape(50),
           colors =
               if (state.running)
-                  ButtonDefaults.buttonColors(containerColor = PanelHigh, contentColor = Color.White)
+                  ButtonDefaults.buttonColors(containerColor = PanelHigh, contentColor = Text1)
               else ButtonDefaults.buttonColors(),
           modifier = Modifier.fillMaxWidth().height(56.dp),
       ) {
@@ -942,6 +960,7 @@ private fun Section(
       modifier = Modifier.fillMaxWidth().animateContentSize(),
       shape = RoundedCornerShape(22.dp),
       colors = CardDefaults.cardColors(containerColor = Panel),
+      border = CardBorder,
   ) {
     Row(
         modifier = Modifier.fillMaxWidth().clickable { open = !open }
@@ -982,7 +1001,7 @@ private fun StatusLine(ok: Boolean, text: String) {
   Row(verticalAlignment = Alignment.CenterVertically) {
     Box(Modifier.size(8.dp).clip(CircleShape).background(if (ok) Mint else Muted.copy(alpha = 0.6f)))
     Spacer(Modifier.width(10.dp))
-    Text(text, color = if (ok) Color.White else Muted, style = MaterialTheme.typography.bodyMedium)
+    Text(text, color = if (ok) Text1 else Muted, style = MaterialTheme.typography.bodyMedium)
   }
 }
 
