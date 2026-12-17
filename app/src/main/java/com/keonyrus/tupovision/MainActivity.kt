@@ -24,6 +24,11 @@ import androidx.compose.animation.core.infiniteRepeatable
 import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.StrokeJoin
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.Path
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Spacer
@@ -973,7 +978,21 @@ private fun Section(
                 .background(if (done) Mint.copy(alpha = 0.18f) else PanelHigh),
             contentAlignment = Alignment.Center,
         ) {
-          Text(if (done) "✓" else "•", color = if (done) Mint else Muted, fontSize = 12.sp)
+          // Drawn rather than typed: the ✓ glyph got clipped by the font's line height.
+          Canvas(Modifier.size(10.dp)) {
+            if (done) {
+              val w = size.width
+              val h = size.height
+              val check = Path().apply {
+                moveTo(w * 0.08f, h * 0.55f)
+                lineTo(w * 0.40f, h * 0.85f)
+                lineTo(w * 0.94f, h * 0.18f)
+              }
+              drawPath(check, Mint, style = Stroke(width = w * 0.2f, cap = StrokeCap.Round, join = StrokeJoin.Round))
+            } else {
+              drawCircle(Muted, radius = size.minDimension * 0.2f)
+            }
+          }
         }
         Spacer(Modifier.width(12.dp))
       }
