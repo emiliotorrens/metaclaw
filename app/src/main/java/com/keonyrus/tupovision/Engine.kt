@@ -1981,8 +1981,8 @@ object Engine {
             .put("name", "look")
             .put(
                 "description",
-                "Takes a picture with the camera of the user's glasses right now and puts it " +
-                    "in your video input. Call it whenever the user asks about what they are " +
+                "Takes a picture with the camera of the user's glasses right now and returns " +
+                    "it. Call it whenever the user asks about what they are " +
                     "looking at.",
             )
     return JSONArray()
@@ -2120,11 +2120,15 @@ object Engine {
               session.sendToolResponse(id, name, "The camera gave no picture. Tell the user briefly.")
               return@launch
             }
-            session.sendFrame(jpeg)
             val preview = withContext(Dispatchers.Default) { Frames.preview(jpeg) }
             update { it.copy(frame = preview, frameInfo = Frames.info) }
             log("Picture sent to Gemini")
-            session.sendToolResponse(id, name, "The picture is in your video input now. Answer from it.")
+            session.sendToolResponse(
+                id,
+                name,
+                "Here is the picture from the glasses. Answer from what it shows.",
+                jpeg,
+            )
           } finally {
             liveTools.remove(id)
           }

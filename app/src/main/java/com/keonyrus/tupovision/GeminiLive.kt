@@ -276,13 +276,23 @@ class GeminiLive(
     }
   }
 
-  /** The result of a tool call, for the model to put into words. */
-  fun sendToolResponse(id: String, name: String, result: String) {
+  /**
+   * The result of a tool call, for the model to put into words. A picture goes inside the same
+   * response: sent apart as a video frame, the model answered without having seen it.
+   */
+  fun sendToolResponse(id: String, name: String, result: String, jpeg: ByteArray? = null) {
     val response =
         JSONObject()
             .put("id", id)
             .put("name", name)
             .put("response", JSONObject().put("result", result))
+    if (jpeg != null) {
+      val image =
+          JSONObject()
+              .put("mimeType", "image/jpeg")
+              .put("data", Base64.encodeToString(jpeg, Base64.NO_WRAP))
+      response.put("parts", JSONArray().put(JSONObject().put("inlineData", image)))
+    }
     val message =
         JSONObject().put(
             "toolResponse",
