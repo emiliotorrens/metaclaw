@@ -1927,10 +1927,10 @@ object Engine {
           "talk, general knowledge that does not change, translations, maths and what is " +
           "visible in the video. When in doubt, call ask_claw. Never invent personal facts, " +
           "times, prices or bookings. " +
-          "Before calling ask_claw say only two or three words, like "Lo miro" or "Un " +
-          "momento", then call it: a waiting tune plays while Claw works. Write the question " +
+          "Before calling ask_claw say only two or three words, like \"Lo miro\" or \"Un " +
+          "momento\", then call it: a waiting tune plays while Claw works. Write the question " +
           "complete and self-contained, because Claw does not hear this conversation: include " +
-          "names, dates and what "this" or "here" refers to. Set look to true when Claw " +
+          "names, dates and what \"this\" or \"here\" refers to. Set look to true when Claw " +
           "needs to see what is in front of the user. " +
           "When the answer comes back, tell it in your own words, spoken: no lists, links, ids " +
           "or markdown, but keep names, numbers, times and prices exact. If Claw asks something " +
@@ -2089,8 +2089,7 @@ object Engine {
       current.sendToolResponse(id, name, text)
     } else {
       // The tool call is over (slow answer) or the connection was renewed meanwhile.
-      current.sendNote("Claw's answer to "$question": $text
-Tell the user now, briefly.")
+      current.sendNote("Claw's answer to \"$question\": $text\nTell the user now, briefly.")
     }
   }
 
