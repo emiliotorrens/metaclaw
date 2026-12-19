@@ -120,6 +120,17 @@ kept in memory only and are not sent to your agent. Uses the same notification a
 standby. The idea and the notification code come from
 [Claude Glasses](https://github.com/martucc/rayban-claude) (MIT).
 
+### Car and taking the glasses off
+
+- **Other Bluetooth headsets.** Call audio goes to the glasses, picked by their Bluetooth name
+  (Ray-Ban / Meta / Oakley), never to a car hands-free kit or other earbuds connected at the same
+  time. With several headsets and none named like the glasses, MetaClaw uses the phone microphone
+  and lists the names it saw in the log.
+- **Taking the glasses off.** When the glasses drop the audio link or end the session, the
+  conversation keeps running: it waits for them, reconnects on its own and starts listening again.
+  A session that does not start within 20 seconds is opened again instead of hanging. After 15
+  minutes without the glasses it stops.
+
 ### Known limits
 
 - **Capture button.** While MetaClaw holds the camera session, the button on the glasses does not

@@ -209,6 +209,13 @@ object AudioRouter {
   @Volatile private var keepAliveToken: Any? = null
 
   private var onHeadset = false
+  // The device the call audio went to, so a dropped link can be told apart from other devices.
+  private var routedId = -1
+  var routedName: String = ""
+    private set
+  // Headset names seen by the last enable(), for the log when none of them looks like the glasses.
+  var lastCandidates: List<String> = emptyList()
+    private set
   // While set, the call-audio track plays the thinking chime instead of silence.
   @Volatile private var thinking = false
   @Volatile private var chimePos = 0
@@ -338,14 +345,7 @@ object AudioRouter {
   suspend fun enable(context: Context): Boolean {
     if (routed) return true
     val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
-    val headset =
-        runCatching {
-              audio.availableCommunicationDevices.firstOrNull {
-                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                    it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
-              }
-            }
-            .getOrNull() ?: return false
+    val headset = pickHeadset(audio) ?: return false
     previousMode = audio.mode
     routed = true
     val accepted =
@@ -358,12 +358,51 @@ object AudioRouter {
     val connected =
         accepted &&
             withTimeoutOrNull(ROUTE_TIMEOUT_MS) {
-              while (audio.communicationDevice?.type != headset.type) delay(100)
+              while (!sameDevice(audio.communicationDevice, headset)) delay(100)
               true
             } == true
     if (!connected) disable(context)
     onHeadset = connected
+    if (connected) {
+      routedId = headset.id
+      routedName = headset.productName?.toString().orEmpty()
+    }
     return connected
+  }
+
+  private fun sameDevice(current: AudioDeviceInfo?, wanted: AudioDeviceInfo): Boolean =
+      current != null &&
+          (current.id == wanted.id ||
+              (current.type == wanted.type && current.productName == wanted.productName))
+
+  /** The glasses among the call-audio headsets, never a car kit or other earbuds by mistake. */
+  private fun pickHeadset(audio: AudioManager): AudioDeviceInfo? {
+    val headsets =
+        runCatching {
+              audio.availableCommunicationDevices.filter {
+                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                    it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+              }
+            }
+            .getOrNull() ?: return null
+    val names = headsets.map { it.productName?.toString().orEmpty() }
+    lastCandidates = names
+    val index = GlassesAudio.pick(names)
+    return if (index >= 0) headsets[index] else null
+  }
+
+  /** True when the glasses can take call audio now. */
+  fun glassesAvailable(context: Context): Boolean {
+    val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    return pickHeadset(audio) != null
+  }
+
+  /** True when call audio was on a device that has since gone (glasses off, out of range). */
+  fun routeLost(context: Context): Boolean {
+    if (!routed || routedId < 0) return false
+    val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    return runCatching { audio.availableCommunicationDevices.none { it.id == routedId } }
+        .getOrDefault(false)
   }
 
   fun disable(context: Context) {
@@ -375,6 +414,8 @@ object AudioRouter {
     runCatching { audio.mode = previousMode }
     routed = false
     onHeadset = false
+    routedId = -1
+    routedName = ""
   }
 
   /**

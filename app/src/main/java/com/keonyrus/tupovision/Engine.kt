@@ -9,9 +9,13 @@ import android.content.Intent
 import android.content.SharedPreferences
 import android.content.pm.PackageManager
 import android.graphics.Bitmap
+import android.media.AudioDeviceCallback
+import android.media.AudioDeviceInfo
 import android.media.AudioManager
 import android.media.ToneGenerator
 import android.net.Uri
+import android.os.Handler
+import android.os.Looper
 import android.os.SystemClock
 import android.speech.SpeechRecognizer
 import android.util.Log
@@ -45,6 +49,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -167,6 +172,12 @@ object Engine {
   private const val CLAW_SLOW_NOTICE_MS = 30_000L
   // Lighter than the per-question frame: one of these goes up every second.
   private const val LIVE_JPEG_QUALITY = 65
+  // A session that has not started by then is treated as stuck and opened again.
+  private const val SESSION_START_TIMEOUT_MS = 20_000L
+  // After the glasses drop the session, how long it keeps trying before stopping for good.
+  private const val RECONNECT_GIVE_UP_MS = 15L * 60L * 1000L
+  // Back from a pause without video: the voice carries on without the picture after this long.
+  private const val RESUME_WITHOUT_VIDEO_MS = 4000L
 
   val REQUIRED_PERMISSIONS: Array<String> =
       arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.RECORD_AUDIO)
@@ -189,6 +200,12 @@ object Engine {
   private var sessionStarted = false
   private var streaming = false
   private var serviceStarted = false
+  // Reconnection: the loop that reopens a dropped session, the watchdog on a session that never
+  // starts, and whether the voice paused only because the glasses' audio link dropped.
+  private var reconnectJob: Job? = null
+  private var startWatchJob: Job? = null
+  private var audioLost = false
+  private var audioWatchRegistered = false
 
   // Voice
   private var stt: Stt? = null
@@ -289,6 +306,7 @@ object Engine {
   private fun ensureWearables() {
     if (wearablesReady) return
     wearablesReady = true
+    watchAudioDevices()
     Wearables.initialize(app).onFailure { error, _ ->
       log("Glasses SDK failed to start: ${error.description}")
     }
@@ -615,7 +633,9 @@ object Engine {
     }
     // Standby follows one audio device, so a car or other headphones cannot set it off.
     val glasses =
-        MediaWatch.bluetoothOutputs(app).firstOrNull() ?: MediaWatch.bluetoothRoute(app)
+        MediaWatch.bluetoothOutputs(app).let { outputs ->
+          GlassesAudio.pick(outputs).let { if (it >= 0) outputs[it] else null }
+        } ?: MediaWatch.bluetoothRoute(app)
     if (glasses == null) {
       if (quiet) return
       log("Standby: no Bluetooth audio output among ${MediaWatch.describeOutputs(app)}")
@@ -739,7 +759,7 @@ object Engine {
     shutdown()
   }
 
-  private fun openSession() {
+  private fun openSession(retrying: Boolean = false) {
     Wearables.createSession(selector)
         .fold(
             onSuccess = { created ->
@@ -755,29 +775,72 @@ object Engine {
                     }
                   }
               created.start()
+              // A session that never starts used to leave the app stuck until it was killed.
+              if (!retrying) {
+                startWatchJob?.cancel()
+                startWatchJob =
+                    scope.launch {
+                      delay(SESSION_START_TIMEOUT_MS)
+                      if (_state.value.running && session === created && !sessionStarted) {
+                        reconnect("The glasses did not answer, trying again")
+                      }
+                    }
+              }
             },
             onFailure = { error, _ ->
-              fail("Could not open a session with the glasses: ${error.description}")
-              shutdown()
+              if (retrying) {
+                log("Could not open a session with the glasses: ${error.description}")
+              } else {
+                fail("Could not open a session with the glasses: ${error.description}")
+                shutdown()
+              }
             },
         )
   }
 
   private fun onSessionState(current: DeviceSession, value: DeviceSessionState) {
+    if (session !== current) return
     update { it.copy(sessionState = value.toString()) }
     when (value) {
       DeviceSessionState.STARTED -> {
         sessionStarted = true
-        if (camera == null) attachCamera(current) else resumeIfReady()
+        startWatchJob?.cancel()
+        startWatchJob = null
+        if (camera == null) {
+          attachCamera(current)
+        } else {
+          resumeIfReady()
+          // Glasses back on after a pause: the video may not come back by itself, and the voice
+          // should not wait for it forever.
+          if (!voiceActive) {
+            val streamState = _state.value.streamState
+            if (streamState == StreamState.STOPPED.toString() ||
+                streamState == StreamState.CLOSED.toString()) {
+              stream?.start()?.onFailure { error, _ ->
+                log("Video stream did not restart: ${error.description}")
+              }
+            }
+            sessionJobs +=
+                scope.launch {
+                  delay(RESUME_WITHOUT_VIDEO_MS)
+                  if (_state.value.running && sessionStarted && !voiceActive && !streaming &&
+                      _state.value.streamState != StreamState.PAUSED.toString()) {
+                    log("Glasses back without video, continuing without it")
+                    startVoice()
+                  }
+                }
+          }
+        }
       }
       DeviceSessionState.PAUSED -> {
         sessionStarted = false
         pauseVoice("The glasses paused the session")
       }
       DeviceSessionState.STOPPED -> {
+        // Taken off for a while, out of range or a Bluetooth hiccup: wait for them and reopen,
+        // instead of stopping and leaving it to the phone.
         if (_state.value.running) {
-          log("The glasses ended the session")
-          shutdown()
+          reconnect("The glasses ended the session, reconnecting when they are back")
         }
       }
       else -> Unit
@@ -847,6 +910,11 @@ object Engine {
   }
 
   private fun shutdown() {
+    reconnectJob?.cancel()
+    reconnectJob = null
+    startWatchJob?.cancel()
+    startWatchJob = null
+    audioLost = false
     voiceActive = false
     idleJob?.cancel()
     idleJob = null
@@ -892,11 +960,110 @@ object Engine {
     }
   }
 
+  /** Closes the session and pauses the voice, but keeps the conversation on so it can reconnect. */
+  private fun teardownSession() {
+    pauseVoice("Glasses disconnected")
+    startWatchJob?.cancel()
+    startWatchJob = null
+    sessionJobs.forEach { it.cancel() }
+    sessionJobs.clear()
+    runCatching { camera?.stop() }
+    runCatching { session?.stop() }
+    camera = null
+    stream = null
+    session = null
+    sessionStarted = false
+    streaming = false
+    Frames.reset()
+  }
+
+  /**
+   * Waits for the glasses to be connected again and reopens the session, with growing pauses
+   * between attempts. Gives up after [RECONNECT_GIVE_UP_MS]; Stop ends it at any time.
+   */
+  private fun reconnect(reason: String) {
+    teardownSession()
+    if (reconnectJob?.isActive == true) return
+    log(reason)
+    update { it.copy(phase = Phase.CONNECTING, sessionState = "—", streamState = "—") }
+    reconnectJob =
+        scope.launch {
+          val giveUpAt = SystemClock.elapsedRealtime() + RECONNECT_GIVE_UP_MS
+          var attempt = 0
+          while (_state.value.running) {
+            val left = giveUpAt - SystemClock.elapsedRealtime()
+            if (left <= 0) break
+            withTimeoutOrNull(left) { _state.first { it.hasActiveDevice || !it.running } }
+            if (!_state.value.running) return@launch
+            if (!_state.value.hasActiveDevice) break
+            // Give the glasses a moment to settle after they connect.
+            delay(if (attempt == 0) 1500L else minOf(30_000L, 3000L * attempt))
+            if (!_state.value.running) return@launch
+            attempt++
+            log("Reconnecting to the glasses (attempt $attempt)")
+            openSession(retrying = true)
+            withTimeoutOrNull(SESSION_START_TIMEOUT_MS) {
+              while (_state.value.running && session != null && !sessionStarted) delay(200)
+            }
+            if (!_state.value.running) return@launch
+            if (sessionStarted) {
+              log("Glasses reconnected")
+              reconnectJob = null
+              return@launch
+            }
+            log("The glasses did not answer, trying again")
+            teardownSession()
+            update { it.copy(phase = Phase.CONNECTING) }
+          }
+          if (_state.value.running) {
+            reconnectJob = null
+            fail("The glasses did not come back, conversation stopped")
+            shutdown()
+          }
+        }
+  }
+
+  /**
+   * Follows the glasses' audio link. When it drops (glasses off, out of range) the voice pauses
+   * and the route is released; when they are back it starts again on its own.
+   */
+  private fun watchAudioDevices() {
+    if (audioWatchRegistered) return
+    val audio = app.getSystemService(Context.AUDIO_SERVICE) as AudioManager
+    val callback =
+        object : AudioDeviceCallback() {
+          override fun onAudioDevicesRemoved(removedDevices: Array<out AudioDeviceInfo>) {
+            if (voiceActive && AudioRouter.routeLost(app)) {
+              audioLost = true
+              pauseVoice("The glasses audio link dropped, waiting for it to come back")
+            }
+          }
+
+          override fun onAudioDevicesAdded(addedDevices: Array<out AudioDeviceInfo>) {
+            if (!audioLost || !_state.value.running) return
+            scope.launch {
+              // The hands-free link takes a moment to be usable after it appears.
+              delay(1500)
+              if (audioLost && _state.value.running && sessionStarted && !voiceActive &&
+                  AudioRouter.glassesAvailable(app)) {
+                audioLost = false
+                log("Glasses audio back")
+                startVoice()
+              }
+            }
+          }
+        }
+    runCatching { audio.registerAudioDeviceCallback(callback, Handler(Looper.getMainLooper())) }
+        .onSuccess { audioWatchRegistered = true }
+        .onFailure { log("Could not watch audio devices: ${it.message}") }
+  }
+
   // ---- conversation: voice side ----
 
   private fun startVoice() {
     if (voiceActive) return
     voiceActive = true
+    audioLost = false
     if (_state.value.liveMode && !_state.value.clawMode) {
       startLive()
       return
@@ -907,7 +1074,12 @@ object Engine {
       val settings = _state.value
       val routed = settings.glassesMic && AudioRouter.enable(app)
       if (settings.glassesMic && !routed) {
-        log("Glasses microphone unavailable over Bluetooth, using the phone microphone")
+        val seen = AudioRouter.lastCandidates
+        val why = if (seen.size > 1) " (headsets: ${seen.joinToString()}; none looks like the glasses)" else ""
+        log("Glasses microphone unavailable over Bluetooth, using the phone microphone$why")
+      } else if (routed) {
+        val name = AudioRouter.routedName.ifBlank { "the Bluetooth headset" }
+        log("Call audio on $name")
       }
       if (!voiceActive) return@launch
 
