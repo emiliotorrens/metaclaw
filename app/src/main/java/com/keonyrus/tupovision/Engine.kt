@@ -39,6 +39,7 @@ import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.CoroutineStart
 import kotlinx.coroutines.Dispatchers
@@ -54,6 +55,8 @@ import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONArray
+import org.json.JSONObject
 
 const val DEFAULT_MODEL = "gpt-6.1-sol"
 
@@ -178,6 +181,11 @@ object Engine {
   private const val RECONNECT_GIVE_UP_MS = 15L * 60L * 1000L
   // Back from a pause without video: the voice carries on without the picture after this long.
   private const val RESUME_WITHOUT_VIDEO_MS = 4000L
+  // Live voice with the agent: how long Gemini waits for the agent before saying it is still on it.
+  private const val LIVE_CLAW_WAIT_MS = 25_000L
+  // Let Gemini say its "let me see" before the waiting tune starts.
+  private const val LIVE_CHIME_DELAY_MS = 1200L
+  private const val LIVE_CLAW_VOICE = "Charon"
 
   val REQUIRED_PERMISSIONS: Array<String> =
       arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.RECORD_AUDIO)
@@ -206,6 +214,8 @@ object Engine {
   private var startWatchJob: Job? = null
   private var audioLost = false
   private var audioWatchRegistered = false
+  // Live voice with the agent: questions Gemini passed to the agent, by tool call id.
+  private val liveTools = mutableMapOf<String, Job>()
 
   // Voice
   private var stt: Stt? = null
@@ -704,7 +714,7 @@ object Engine {
       fail("Set the bridge address and token first")
       return
     }
-    if (!claw && _state.value.liveMode && !_state.value.geminiKeySet) {
+    if (_state.value.liveMode && !_state.value.geminiKeySet) {
       fail("Save a Gemini API key first")
       return
     }
@@ -926,6 +936,7 @@ object Engine {
     stt?.destroy()
     stt = null
     tts?.stop()
+    cancelLiveTools()
     live?.stop()
     live = null
     liveHandle = null
@@ -1064,7 +1075,8 @@ object Engine {
     if (voiceActive) return
     voiceActive = true
     audioLost = false
-    if (_state.value.liveMode && !_state.value.clawMode) {
+    // Live voice: Gemini hears and speaks; with the agent on, it passes it the questions.
+    if (_state.value.liveMode) {
       startLive()
       return
     }
@@ -1164,6 +1176,7 @@ object Engine {
     stt?.cancel()
     tts?.stop()
     // The live session is closed too; its handle lets the next one pick the conversation up.
+    cancelLiveTools()
     live?.stop()
     live = null
     liveAttempt = 0
@@ -1294,6 +1307,13 @@ object Engine {
     }
     val am = app.getSystemService(AudioManager::class.java)
     if (am.mode == AudioManager.MODE_IN_CALL || am.mode == AudioManager.MODE_RINGTONE) return
+    live?.let { session ->
+      // Live voice: Gemini reads it out, between turns.
+      val spoken = MessageRule.spoken(m.app, m.sender, m.group, if (s.messageText) m.text else null, spanish())
+      session.sendNote("A message just arrived on the phone. Read this to the user, word for word, and nothing else: $spoken")
+      log("Message from ${m.app} read through Live")
+      return
+    }
     messageQueue.addLast(m)
     while (messageQueue.size > MAX_QUEUED_MESSAGES) messageQueue.removeFirst()
     log("Message from ${m.app} queued")
@@ -1891,13 +1911,203 @@ object Engine {
     }
   }
 
+  /** Gemini Live with the agent: what Gemini answers itself and what it passes on. */
+  private fun clawLiveInstructions(): String =
+      "You are Claw, the user's personal assistant, speaking through their smart glasses. " +
+          "You hear the user and see video from the camera of their glasses: it is what is in " +
+          "front of them right now. Talk like a person, short and natural: one to three " +
+          "sentences unless asked for more. Answer in the language the user speaks; Spanish " +
+          "means Spain Spanish. " +
+          "You are the voice. The one who knows the user's life is Claw on their own computer, " +
+          "reached with the ask_claw tool. Call ask_claw for anything about the user's own life " +
+          "or data (calendar, trips, flights, hotels, bookings, messages, email, notes, health, " +
+          "money, home, work), for anything current or local (news, weather, opening hours, " +
+          "bars, restaurants, reviews, directions, prices), and for anything to do (send a " +
+          "message, book, remind, note down, look something up). Answer by yourself only small " +
+          "talk, general knowledge that does not change, translations, maths and what is " +
+          "visible in the video. When in doubt, call ask_claw. Never invent personal facts, " +
+          "times, prices or bookings. " +
+          "Before calling ask_claw say only two or three words, like "Lo miro" or "Un " +
+          "momento", then call it: a waiting tune plays while Claw works. Write the question " +
+          "complete and self-contained, because Claw does not hear this conversation: include " +
+          "names, dates and what "this" or "here" refers to. Set look to true when Claw " +
+          "needs to see what is in front of the user. " +
+          "When the answer comes back, tell it in your own words, spoken: no lists, links, ids " +
+          "or markdown, but keep names, numbers, times and prices exact. If Claw asks something " +
+          "back, ask the user. Respond only to speech addressed to you."
+
+  private fun clawLiveTools(): JSONArray {
+    val params =
+        JSONObject()
+            .put("type", "OBJECT")
+            .put(
+                "properties",
+                JSONObject()
+                    .put(
+                        "question",
+                        JSONObject()
+                            .put("type", "STRING")
+                            .put(
+                                "description",
+                                "The user's request, complete and self-contained, in the " +
+                                    "user's language.",
+                            ),
+                    )
+                    .put(
+                        "look",
+                        JSONObject()
+                            .put("type", "BOOLEAN")
+                            .put(
+                                "description",
+                                "True to attach the current picture from the glasses' camera.",
+                            ),
+                    ),
+            )
+            .put("required", JSONArray().put("question"))
+    val ask =
+        JSONObject()
+            .put("name", "ask_claw")
+            .put(
+                "description",
+                "Asks Claw, the user's own assistant on their computer. It knows their calendar, " +
+                    "trips, bookings, messages, email, notes and health, searches the web, " +
+                    "looks up places and reviews near the user, and does things for them. " +
+                    "Returns Claw's answer as text.",
+            )
+            .put("parameters", params)
+    return JSONArray().put(JSONObject().put("functionDeclarations", JSONArray().put(ask)))
+  }
+
+  /**
+   * One question from Gemini to the agent. A quick answer goes back as the tool result; a slow
+   * one gets "still on it" after [LIVE_CLAW_WAIT_MS] and arrives later as a note, so the voice
+   * never hangs on the agent.
+   */
+  private fun handleLiveTool(session: GeminiLive, id: String, name: String, args: JSONObject) {
+    if (name != "ask_claw") {
+      session.sendToolResponse(id, name, "Unknown tool")
+      return
+    }
+    val question = args.optString("question").trim()
+    if (question.isEmpty()) {
+      session.sendToolResponse(id, name, "Empty question, ask the user again.")
+      return
+    }
+    val look = args.optBoolean("look", false)
+    log("Asking the agent: $question" + if (look) " (with picture)" else "")
+    update { it.copy(phase = Phase.THINKING, question = question) }
+    val startedAt = SystemClock.elapsedRealtime()
+    liveTools[id] =
+        scope.launch {
+          var handedOff = false
+          val result = CompletableDeferred<Result<String>>()
+          var askJob: Job? = null
+          val chime =
+              launch {
+                delay(LIVE_CHIME_DELAY_MS)
+                withTimeoutOrNull(5000) { _state.first { it.phase != Phase.SPEAKING } }
+                AudioRouter.setThinking(true)
+              }
+          try {
+            val settings = _state.value
+            val token = SecureStore.get(app, CLAW_TOKEN)
+            if (token == null) {
+              session.sendToolResponse(id, name, "The bridge token is missing on the phone. Tell the user.")
+              return@launch
+            }
+            val jpeg = if (look) withContext(Dispatchers.Default) { acquireFrame() } else null
+            if (jpeg != null) {
+              val preview = withContext(Dispatchers.Default) { Frames.preview(jpeg) }
+              update { it.copy(frame = preview, frameInfo = Frames.info) }
+            }
+            askJob =
+                scope.launch {
+                  val where = if (settings.shareLocation) PhoneLocation.current(app) else null
+                  result.complete(
+                      runCatching {
+                        Claw.ask(settings.clawUrl, token, question, speechLanguage(), jpeg, where)
+                      }
+                  )
+                }
+            val quick = withTimeoutOrNull(LIVE_CLAW_WAIT_MS) { result.await() }
+            chime.cancel()
+            AudioRouter.setThinking(false)
+            if (quick != null) {
+              liveTools.remove(id)
+              deliverAnswer(session, id, name, question, quick, startedAt)
+              return@launch
+            }
+            // Slow: let Gemini say so, keep the conversation free, and pass the answer on later.
+            handedOff = true
+            liveTools.remove(id)
+            log("The agent is taking long, Gemini says it is on it")
+            session.sendToolResponse(
+                id,
+                name,
+                "Claw is still working on it. Tell the user in a few words that Claw is still " +
+                    "on it and you will tell them as soon as it answers. Do not guess the answer.",
+            )
+            val late = result.await()
+            deliverAnswer(null, id, name, question, late, startedAt)
+          } finally {
+            chime.cancel()
+            if (!handedOff) askJob?.cancel()
+            liveTools.remove(id)
+            if (liveTools.isEmpty()) AudioRouter.setThinking(false)
+          }
+        }
+    // It may have finished before it was stored, e.g. without a token.
+    if (liveTools[id]?.isCompleted == true) liveTools.remove(id)
+  }
+
+  /** The agent's answer to Gemini: as the tool result, or as a note when the call is over. */
+  private fun deliverAnswer(
+      session: GeminiLive?,
+      id: String,
+      name: String,
+      question: String,
+      result: Result<String>,
+      startedAt: Long,
+  ) {
+    val latency = SystemClock.elapsedRealtime() - startedAt
+    val text =
+        result.fold(
+            onSuccess = { answer ->
+              log("Agent answered in ${latency / 1000}s")
+              update { it.copy(answer = answer, latencyMs = latency) }
+              answer
+            },
+            onFailure = { e ->
+              val unauthorized = e is ClawException && e.status == 401
+              val why = if (unauthorized) "the bridge rejected the token" else "the bridge did not answer"
+              fail(if (unauthorized) "Bridge rejected the token" else "Bridge request failed: ${e.message}")
+              "Claw could not be reached: $why. Tell the user briefly."
+            },
+        )
+    val current = live ?: return
+    if (session != null && session === current) {
+      current.sendToolResponse(id, name, text)
+    } else {
+      // The tool call is over (slow answer) or the connection was renewed meanwhile.
+      current.sendNote("Claw's answer to "$question": $text
+Tell the user now, briefly.")
+    }
+  }
+
+  private fun cancelLiveTools() {
+    liveTools.values.forEach { it.cancel() }
+    liveTools.clear()
+    AudioRouter.setThinking(false)
+  }
+
   private fun connectLive(key: String) {
     live?.stop()
+    val claw = _state.value.clawMode
     val events = LiveEvents()
     val session =
         GeminiLive(
             apiKey = key,
-            instructions = liveInstructions(),
+            instructions = if (claw) clawLiveInstructions() else liveInstructions(),
             resumeHandle = if (liveAttempt == 0) liveHandle else null,
             fullSetup = liveAttempt < 2,
             bargeIn = _state.value.bargeIn,
@@ -1905,6 +2115,8 @@ object Engine {
             callAudio = AudioRouter.isRouted,
             frameSource = { Frames.latestJpeg(LIVE_JPEG_QUALITY) },
             events = events,
+            tools = if (claw) clawLiveTools() else null,
+            voice = if (claw) LIVE_CLAW_VOICE else null,
         )
     events.owner = session
     live = session
@@ -1947,7 +2159,18 @@ object Engine {
     }
 
     override fun onModelSpeaking(speaking: Boolean) = onMain {
-      update { it.copy(phase = if (speaking) Phase.SPEAKING else Phase.LISTENING) }
+      val idle = if (liveTools.isEmpty()) Phase.LISTENING else Phase.THINKING
+      update { it.copy(phase = if (speaking) Phase.SPEAKING else idle) }
+    }
+
+    override fun onToolCall(id: String, name: String, args: JSONObject) = onMain {
+      owner?.let { handleLiveTool(it, id, name, args) }
+    }
+
+    override fun onToolCancelled(ids: List<String>) = onMain {
+      // The user spoke over it. The agent may still be working; its answer is then dropped.
+      ids.forEach { liveTools.remove(it)?.cancel() }
+      if (liveTools.isEmpty()) AudioRouter.setThinking(false)
     }
 
     override fun onTurnComplete() = onMain { liveTurnDone = true }

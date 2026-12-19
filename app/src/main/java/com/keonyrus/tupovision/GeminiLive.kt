@@ -44,6 +44,10 @@ class GeminiLive(
     private val callAudio: Boolean,
     private val frameSource: () -> ByteArray?,
     private val events: Events,
+    /** Function declarations the model may call, sent as the setup's tools. */
+    private val tools: JSONArray? = null,
+    /** Prebuilt voice name, e.g. "Charon"; null keeps the model's default. */
+    private val voice: String? = null,
 ) {
   interface Events {
     fun onReady()
@@ -65,6 +69,12 @@ class GeminiLive(
     fun onClosed(reason: String, wasReady: Boolean)
 
     fun onLog(message: String)
+
+    /** The model calls a declared tool; answer with [sendToolResponse] and the same id. */
+    fun onToolCall(id: String, name: String, args: JSONObject) {}
+
+    /** The model dropped tool calls it no longer waits for, usually because the user spoke. */
+    fun onToolCancelled(ids: List<String>) {}
   }
 
   companion object {
@@ -102,7 +112,7 @@ class GeminiLive(
   private val threads = CopyOnWriteArrayList<Thread>()
 
   fun start() {
-    val request = Request.Builder().url("$URL?key=$apiKey").build()
+    val request = Request.Builder().url(URL).header("x-goog-api-key", apiKey).build()
     socket = client.newWebSocket(request, listener)
     threads += thread("gemini-mic") { micLoop() }
     threads += thread("gemini-voice") { voiceLoop() }
@@ -194,6 +204,16 @@ class GeminiLive(
                 "systemInstruction",
                 JSONObject().put("parts", JSONArray().put(JSONObject().put("text", instructions))),
             )
+    if (tools != null) setup.put("tools", tools)
+    if (fullSetup && voice != null) {
+      setup.getJSONObject("generationConfig").put(
+          "speechConfig",
+          JSONObject().put(
+              "voiceConfig",
+              JSONObject().put("prebuiltVoiceConfig", JSONObject().put("voiceName", voice)),
+          ),
+      )
+    }
     if (fullSetup) {
       setup
           .put("inputAudioTranscription", JSONObject())
@@ -237,6 +257,50 @@ class GeminiLive(
       if (resumption.optBoolean("resumable") && handle.isNotEmpty()) events.onResumeHandle(handle)
     }
     if (message.has("goAway")) events.onGoAway()
+    val calls = message.optJSONObject("toolCall")?.optJSONArray("functionCalls")
+    if (calls != null) {
+      for (i in 0 until calls.length()) {
+        val call = calls.optJSONObject(i) ?: continue
+        events.onToolCall(
+            call.optString("id"),
+            call.optString("name"),
+            call.optJSONObject("args") ?: JSONObject(),
+        )
+      }
+    }
+    val cancelled = message.optJSONObject("toolCallCancellation")?.optJSONArray("ids")
+    if (cancelled != null) {
+      events.onToolCancelled((0 until cancelled.length()).map { cancelled.optString(it) })
+    }
+  }
+
+  /** The result of a tool call, for the model to put into words. */
+  fun sendToolResponse(id: String, name: String, result: String) {
+    val response =
+        JSONObject()
+            .put("id", id)
+            .put("name", name)
+            .put("response", JSONObject().put("result", result))
+    val message =
+        JSONObject().put(
+            "toolResponse",
+            JSONObject().put("functionResponses", JSONArray().put(response)),
+        )
+    socket?.send(message.toString())
+  }
+
+  /** A text turn from the app, e.g. a late answer or a message to read out; the model replies. */
+  fun sendNote(text: String) {
+    val turn =
+        JSONObject()
+            .put("role", "user")
+            .put("parts", JSONArray().put(JSONObject().put("text", text)))
+    val message =
+        JSONObject().put(
+            "clientContent",
+            JSONObject().put("turns", JSONArray().put(turn)).put("turnComplete", true),
+        )
+    socket?.send(message.toString())
   }
 
   // ---- microphone up ----

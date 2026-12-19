@@ -380,7 +380,8 @@ private fun Bubble(who: String, text: String, mine: Boolean) {
 private fun ConversationSection(state: UiState, onStart: () -> Unit) {
   val assistantReady =
       when {
-        state.clawMode -> state.clawUrl.isNotEmpty() && state.clawTokenSet
+        state.clawMode ->
+            state.clawUrl.isNotEmpty() && state.clawTokenSet && (!state.liveMode || state.geminiKeySet)
         state.liveMode -> state.geminiKeySet
         else -> state.signedIn
       }
@@ -577,6 +578,18 @@ private fun ClawSection(state: UiState, setupDone: Boolean) {
           enabled = !state.running,
           onChange = { Engine.setShareLocation(it) },
       )
+      SettingSwitch(
+          title = "Live voice (Gemini Live)",
+          subtitle =
+              "Gemini talks with you in real time and you can cut it off. It answers small " +
+                  "things itself and passes your agent anything about your life, places or " +
+                  "things to do. Needs a Gemini API key. Off: every question goes to your " +
+                  "agent and its answer is read out.",
+          checked = state.liveMode,
+          enabled = !state.running,
+          onChange = { Engine.setLiveMode(it) },
+      )
+      if (state.liveMode) GeminiKeyFields(state)
       var url by remember(state.clawUrl) { mutableStateOf(state.clawUrl) }
       OutlinedTextField(
           value = url,
@@ -646,38 +659,41 @@ private fun AssistantSection(state: UiState) {
         enabled = !state.running,
         onChange = { Engine.setLiveMode(it) },
     )
-    if (state.liveMode) {
-      StatusLine(state.geminiKeySet, "Gemini API key saved on this phone")
-      if (state.geminiKeySet) {
-        TextButton(onClick = { Engine.clearGeminiKey() }) { Text("Delete key") }
-      } else {
-        var draft by remember { mutableStateOf("") }
-        OutlinedTextField(
-            value = draft,
-            onValueChange = { draft = it },
-            label = { Text("Key from aistudio.google.com") },
-            singleLine = true,
-            visualTransformation = PasswordVisualTransformation(),
-            // A password field keeps the key out of keyboard suggestions and learning.
-            keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-            modifier = Modifier.fillMaxWidth(),
-        )
-        Button(
-            onClick = {
-              Engine.setGeminiKey(draft)
-              draft = ""
-            },
-            enabled = draft.isNotBlank(),
-        ) {
-          Text("Save key")
-        }
-        Text(
-            "The key is stored encrypted on this phone only and is sent only to Google.",
-            style = MaterialTheme.typography.bodySmall,
-            color = Muted,
-        )
-      }
+    if (state.liveMode) GeminiKeyFields(state)
+  }
+}
+
+@Composable
+private fun GeminiKeyFields(state: UiState) {
+  StatusLine(state.geminiKeySet, "Gemini API key saved on this phone")
+  if (state.geminiKeySet) {
+    TextButton(onClick = { Engine.clearGeminiKey() }) { Text("Delete key") }
+  } else {
+    var draft by remember { mutableStateOf("") }
+    OutlinedTextField(
+        value = draft,
+        onValueChange = { draft = it },
+        label = { Text("Key from aistudio.google.com") },
+        singleLine = true,
+        visualTransformation = PasswordVisualTransformation(),
+        // A password field keeps the key out of keyboard suggestions and learning.
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
+        modifier = Modifier.fillMaxWidth(),
+    )
+    Button(
+        onClick = {
+          Engine.setGeminiKey(draft)
+          draft = ""
+        },
+        enabled = draft.isNotBlank(),
+    ) {
+      Text("Save key")
     }
+    Text(
+        "The key is stored encrypted on this phone only and is sent only to Google.",
+        style = MaterialTheme.typography.bodySmall,
+        color = Muted,
+    )
   }
 }
 

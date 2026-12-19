@@ -120,6 +120,21 @@ kept in memory only and are not sent to your agent. Uses the same notification a
 standby. The idea and the notification code come from
 [Claude Glasses](https://github.com/martucc/rayban-claude) (MIT).
 
+### Live voice
+
+With **Your agent → Live voice (Gemini Live)** on, Gemini Live does the talking: it hears and
+speaks by itself with no separate speech recognition or synthesis, answers in about a second, and
+you can cut it off mid-sentence. It answers small talk, general questions, translations and what
+the camera sees on its own. Anything about your life, anything current or local (places, reviews,
+weather) and anything to do goes to your agent through the bridge, as a self-contained question
+with your location and, when needed, the picture. A waiting tune plays meanwhile. If the agent
+takes longer than 25 seconds, Gemini says it is still on it and tells you the answer when it
+arrives, so the conversation never hangs. Messages from the phone are read out through it too.
+
+It needs a Gemini API key from aistudio.google.com, stored encrypted on the phone and sent only
+to Google. The camera goes to Gemini about once a second while it runs. Off, every question goes
+to your agent and its answer is read out, as before.
+
 ### Car and taking the glasses off
 
 - **Other Bluetooth headsets.** Call audio goes to the glasses, picked by their Bluetooth name
