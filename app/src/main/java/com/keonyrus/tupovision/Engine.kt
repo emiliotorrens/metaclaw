@@ -1914,8 +1914,9 @@ object Engine {
   /** Gemini Live with the agent: what Gemini answers itself and what it passes on. */
   private fun clawLiveInstructions(): String =
       "You are Claw, the user's personal assistant, speaking through their smart glasses. " +
-          "You hear the user and see video from the camera of their glasses: it is what is in " +
-          "front of them right now. Talk like a person, short and natural: one to three " +
+          "You hear the user. You do not see all the time: when the user asks about anything " +
+          "they are looking at (what is this, read this, how does this look), call look first " +
+          "and answer from the picture it gives you. Talk like a person, short and natural: one to three " +
           "sentences unless asked for more. Answer in the language the user speaks; Spanish " +
           "means Spain Spanish. " +
           "You are the voice. The one who knows the user's life is Claw on their own computer, " +
@@ -1924,8 +1925,8 @@ object Engine {
           "money, home, work), for anything current or local (news, weather, opening hours, " +
           "bars, restaurants, reviews, directions, prices), and for anything to do (send a " +
           "message, book, remind, note down, look something up). Answer by yourself only small " +
-          "talk, general knowledge that does not change, translations, maths and what is " +
-          "visible in the video. When in doubt, call ask_claw. Never invent personal facts, " +
+          "talk, general knowledge that does not change, translations, maths and what you see " +
+          "with look. When in doubt, call ask_claw. Never invent personal facts, " +
           "times, prices or bookings. " +
           "Before calling ask_claw say only two or three words, like \"Lo miro\" or \"Un " +
           "momento\", then call it: a waiting tune plays while Claw works. Write the question " +
@@ -1975,7 +1976,17 @@ object Engine {
                     "Returns Claw's answer as text.",
             )
             .put("parameters", params)
-    return JSONArray().put(JSONObject().put("functionDeclarations", JSONArray().put(ask)))
+    val look =
+        JSONObject()
+            .put("name", "look")
+            .put(
+                "description",
+                "Takes a picture with the camera of the user's glasses right now and puts it " +
+                    "in your video input. Call it whenever the user asks about what they are " +
+                    "looking at.",
+            )
+    return JSONArray()
+        .put(JSONObject().put("functionDeclarations", JSONArray().put(ask).put(look)))
   }
 
   /**
@@ -1984,6 +1995,10 @@ object Engine {
    * never hangs on the agent.
    */
   private fun handleLiveTool(session: GeminiLive, id: String, name: String, args: JSONObject) {
+    if (name == "look") {
+      lookForLive(session, id, name)
+      return
+    }
     if (name != "ask_claw") {
       session.sendToolResponse(id, name, "Unknown tool")
       return
@@ -2093,6 +2108,30 @@ object Engine {
     }
   }
 
+  /** A picture for Gemini only when it needs one, instead of a stream of them. */
+  private fun lookForLive(session: GeminiLive, id: String, name: String) {
+    liveTools[id] =
+        scope.launch {
+          try {
+            val jpeg = withContext(Dispatchers.Default) { acquireFrame() }
+            if (live !== session) return@launch
+            if (jpeg == null) {
+              log("No picture from the glasses for Gemini")
+              session.sendToolResponse(id, name, "The camera gave no picture. Tell the user briefly.")
+              return@launch
+            }
+            session.sendFrame(jpeg)
+            val preview = withContext(Dispatchers.Default) { Frames.preview(jpeg) }
+            update { it.copy(frame = preview, frameInfo = Frames.info) }
+            log("Picture sent to Gemini")
+            session.sendToolResponse(id, name, "The picture is in your video input now. Answer from it.")
+          } finally {
+            liveTools.remove(id)
+          }
+        }
+    if (liveTools[id]?.isCompleted == true) liveTools.remove(id)
+  }
+
   private fun cancelLiveTools() {
     liveTools.values.forEach { it.cancel() }
     liveTools.clear()
@@ -2116,6 +2155,7 @@ object Engine {
             events = events,
             tools = if (claw) clawLiveTools() else null,
             voice = if (claw) LIVE_CLAW_VOICE else null,
+            continuousVideo = !claw,
         )
     events.owner = session
     live = session

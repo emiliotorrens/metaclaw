@@ -132,7 +132,8 @@ takes longer than 25 seconds, Gemini says it is still on it and tells you the an
 arrives, so the conversation never hangs. Messages from the phone are read out through it too.
 
 It needs a Gemini API key from aistudio.google.com, stored encrypted on the phone and sent only
-to Google. The camera goes to Gemini about once a second while it runs. Off, every question goes
+to Google. Gemini gets no video stream: when you ask about something you are looking at, it takes
+one picture right then, which keeps the cost close to that of audio alone. Off, every question goes
 to your agent and its answer is read out, as before.
 
 ### Car and taking the glasses off

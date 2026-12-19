@@ -48,6 +48,8 @@ class GeminiLive(
     private val tools: JSONArray? = null,
     /** Prebuilt voice name, e.g. "Charon"; null keeps the model's default. */
     private val voice: String? = null,
+    /** False: no video stream, only the pictures passed to [sendFrame]. */
+    private val continuousVideo: Boolean = true,
 ) {
   interface Events {
     fun onReady()
@@ -116,7 +118,7 @@ class GeminiLive(
     socket = client.newWebSocket(request, listener)
     threads += thread("gemini-mic") { micLoop() }
     threads += thread("gemini-voice") { voiceLoop() }
-    threads += thread("gemini-video") { videoLoop() }
+    if (continuousVideo) threads += thread("gemini-video") { videoLoop() }
   }
 
   /** Safe to call from any thread, more than once. No [Events.onClosed] follows a stop. */
@@ -449,6 +451,12 @@ class GeminiLive(
   }
 
   // ---- camera up ----
+
+  /** One picture into the model's video input, e.g. right before answering a tool call. */
+  fun sendFrame(jpeg: ByteArray) {
+    val data = Base64.encodeToString(jpeg, Base64.NO_WRAP)
+    socket?.send("{\"realtimeInput\":{\"video\":{\"mimeType\":\"image/jpeg\",\"data\":\"" + data + "\"}}}")
+  }
 
   private fun videoLoop() {
     val head = "{\"realtimeInput\":{\"video\":{\"mimeType\":\"image/jpeg\",\"data\":\""
