@@ -138,7 +138,7 @@ to your agent and its answer is read out, as before.
 
 Gemini does not hear you all the time. While it waits, the phone listens for the wake phrase
 ("oye Claw") with the offline model, and that audio goes nowhere. The phrase opens Gemini and a
-pip says it is listening; talk normally, follow-ups included. After 30 seconds with nobody
+pip says it is listening; talk normally, follow-ups included. After 10 seconds with nobody
 talking it closes again and goes back to waiting for the phrase. A late answer from the agent or
 an incoming message opens it by itself to be told. Without the offline wake model, Gemini hears
 everything until you stop.

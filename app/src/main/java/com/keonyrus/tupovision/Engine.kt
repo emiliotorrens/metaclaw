@@ -187,7 +187,7 @@ object Engine {
   private const val LIVE_CHIME_DELAY_MS = 1200L
   private const val LIVE_CLAW_VOICE = "Charon"
   // Live voice with the wake phrase: Gemini closes after this long with nobody talking.
-  private const val LIVE_SILENCE_MS = 30_000L
+  private const val LIVE_SILENCE_MS = 10_000L
 
   val REQUIRED_PERMISSIONS: Array<String> =
       arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.RECORD_AUDIO)
