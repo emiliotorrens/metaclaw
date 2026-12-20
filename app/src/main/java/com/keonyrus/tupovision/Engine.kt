@@ -193,6 +193,7 @@ object Engine {
   private const val LIVE_CLAW_VOICE = "Charon"
   // Live voice with the wake phrase: Gemini closes after this long with nobody talking.
   private const val LIVE_SILENCE_MS = 10_000L
+  private const val LIVE_MAX_ASKS = 2
   // "Only my voice": seconds of talking recorded for the voice print.
   private const val VOICE_ENROLL_S = 9
 
@@ -261,6 +262,8 @@ object Engine {
   private var liveTurnDone = true
   // Live voice opened by the wake phrase: Gemini only hears you between "oye Claw" and a silence.
   private var liveWaking = false
+  // ask_claw calls since the user last spoke (loop guard).
+  private var liveAsksSinceUser = 0
   private var liveSilenceJob: Job? = null
   private var liveLastActivity = 0L
   private var liveBeepOnReady = false
@@ -2139,7 +2142,10 @@ object Engine {
           "message, book, remind, note down, look something up). Answer by yourself only small " +
           "talk, general knowledge that does not change, translations, maths and what you see " +
           "with look. When in doubt, call ask_claw. Never invent personal facts, " +
-          "times, prices or bookings. " +
+          "times, prices or bookings. You do not know where the user is, but Claw does: the " +
+          "phone sends Claw the user's location with every question. So never say you cannot " +
+          "access the location; for where the user is, what is near, how to get somewhere or " +
+          "the weather here, call ask_claw. " +
           "Before calling ask_claw say only two or three words, like \"Lo miro\" or \"Un " +
           "momento\", then call it: a waiting tune plays while Claw works. Write the question " +
           "complete and self-contained, because Claw does not hear this conversation: include " +
@@ -2220,6 +2226,18 @@ object Engine {
       session.sendToolResponse(id, name, "Empty question, ask the user again.")
       return
     }
+    // A loop guard: Gemini asking again and again because an answer did not fit.
+    if (liveAsksSinceUser >= LIVE_MAX_ASKS) {
+      log("Not asking the agent again (already ${liveAsksSinceUser} times since you spoke)")
+      session.sendToolResponse(
+          id,
+          name,
+          "Claw was already asked about this. Do not ask again: tell the user what Claw said, " +
+              "or that you could not find it.",
+      )
+      return
+    }
+    liveAsksSinceUser += 1
     val look = args.optBoolean("look", false)
     log("Asking the agent: $question" + if (look) " (with picture)" else "")
     update { it.copy(phase = Phase.THINKING, question = question) }
@@ -2250,6 +2268,13 @@ object Engine {
             askJob =
                 scope.launch {
                   val where = if (settings.shareLocation) PhoneLocation.current(app) else null
+                  log(
+                      when {
+                        where != null -> "Location sent to the agent (±${where.accuracyM.toInt()} m)"
+                        !settings.shareLocation -> "Location not sent: sharing is off"
+                        !PhoneLocation.granted(app) -> "Location not sent: no location permission"
+                        else -> "Location not sent: no fix yet"
+                      })
                   result.complete(
                       runCatching {
                         Claw.ask(settings.clawUrl, token, question, speechLanguage(), jpeg, where)
@@ -2413,6 +2438,7 @@ object Engine {
 
     override fun onUserText(delta: String) = onMain {
       markLive()
+      liveAsksSinceUser = 0
       if (liveTurnDone) {
         liveTurnDone = false
         update { it.copy(question = delta, answer = "") }

@@ -328,15 +328,23 @@ object AudioRouter {
     return false
   }
 
-  /** The glasses microphone as a recording device, or null when audio is on the phone. */
+  /**
+   * The glasses microphone as a recording device, or null when audio is on the phone. It is the
+   * input of the same headset that has the call audio: with a car kit also connected, the first
+   * Bluetooth microphone in the list may well be the car's.
+   */
   fun inputDevice(context: Context): AudioDeviceInfo? {
     if (!onHeadset) return null
     val audio = context.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     return runCatching {
-          audio.getDevices(AudioManager.GET_DEVICES_INPUTS).firstOrNull {
-            it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
-                it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
-          }
+          val inputs =
+              audio.getDevices(AudioManager.GET_DEVICES_INPUTS).filter {
+                it.type == AudioDeviceInfo.TYPE_BLUETOOTH_SCO ||
+                    it.type == AudioDeviceInfo.TYPE_BLE_HEADSET
+              }
+          inputs.firstOrNull { routedName.isNotEmpty() && it.productName?.toString() == routedName }
+              ?: inputs.firstOrNull { GlassesAudio.looksLikeGlasses(it.productName?.toString().orEmpty()) }
+              ?: inputs.singleOrNull()
         }
         .getOrNull()
   }
