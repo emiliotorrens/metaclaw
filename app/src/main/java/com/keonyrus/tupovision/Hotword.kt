@@ -52,7 +52,11 @@ class Hotword(private val context: Context) {
    * then frees the microphone and returns what was heard. Cancel the coroutine to stop listening.
    */
   @SuppressLint("MissingPermission") // RECORD_AUDIO is granted before the conversation starts
-  suspend fun await(device: AudioDeviceInfo?, onHeard: (String) -> Unit = {}): String {
+  suspend fun await(
+      device: AudioDeviceInfo?,
+      onHeard: (String) -> Unit = {},
+      accept: ((ShortArray) -> Boolean)? = null,
+  ): String {
     val model = load()
     return withContext(Dispatchers.IO) {
       val minBuffer =
@@ -75,10 +79,19 @@ class Hotword(private val context: Context) {
           recognizer.setWords(true)
           record.startRecording()
           val frame = ShortArray(FRAME)
+          // The last seconds of audio, for "Only my voice" to check who said the wake phrase.
+          val ring = ShortArray(RING)
+          var ringPos = 0
+          var ringFull = false
           var last = ""
           while (isActive) {
             val n = record.read(frame, 0, FRAME)
             if (n <= 0) continue
+            for (i in 0 until n) {
+              ring[ringPos] = frame[i]
+              ringPos = (ringPos + 1) % RING
+              if (ringPos == 0) ringFull = true
+            }
             val settled = recognizer.acceptWaveForm(frame, n)
             val words =
                 if (settled) settledWords(recognizer.result)
@@ -89,7 +102,15 @@ class Hotword(private val context: Context) {
             // Settled words also go to the app log, so a missed wake phrase can be tuned without adb.
             if (settled && heard.isNotBlank()) onHeard(words.joinToString(" ") { w -> w.confidence?.let { "${w.word}(${"%.2f".format(it)})" } ?: w.word })
             last = heard
-            if (WakeRule.called(words, settled)) return@withContext heard
+            if (WakeRule.called(words, settled)) {
+              val check = accept ?: return@withContext heard
+              val size = minOf(CLIP, if (ringFull) RING else ringPos)
+              val clip = ShortArray(size) { ring[(ringPos - size + it + RING) % RING] }
+              if (check(clip)) return@withContext heard
+              // Not the owner's voice: forget it and keep waiting.
+              recognizer.reset()
+              last = ""
+            }
           }
           ""
         }
@@ -106,6 +127,9 @@ class Hotword(private val context: Context) {
     const val RATE = 16_000
     // 128 ms of audio per read.
     private const val FRAME = 2048
+    // Two seconds kept; the last 1.6 s (the wake phrase) are checked.
+    private const val RING = RATE * 2
+    private const val CLIP = (RATE * 1.6).toInt()
 
     private fun settledWords(json: String): List<WakeRule.Heard> {
       val result = JSONObject(json).optJSONArray("result") ?: return emptyList()

@@ -67,6 +67,14 @@ recognition takes your question: say "Oye Claw", wait for the beep, then ask.
 look-alike sentences (the misses are US English voices). Real voices through the glasses
 microphone are still to be tested.
 
+**Only my voice.** In the agent settings, "Record my voice" records nine seconds of you talking
+(with the glasses on and started, so it is their microphone: after the beep say "oye Claw" and keep
+talking) and keeps a voice print on the phone; the audio itself is not kept. With "Only my voice"
+on, each wake phrase is compared with that print (sherpa-onnx with the 3D-Speaker CAM++ model,
+offline) and anybody else saying it, or the TV, is ignored. It works the same for Live voice. The
+log shows each check as "Voice check 0.62 (needs 0.40)". Building it needs
+`scripts/get-voiceid.sh` (the CI build runs it).
+
 **Without the model** (switch "Offline wake phrase" off, or a build without it), the wake phrase
 rides on Android's continuous speech recognition. Spanish recognition rarely writes "Claw": it
 hears *clo*, *clau*, *claus*… and "hey" comes back as *ey* or *hei*. The app folds those before

@@ -35,6 +35,11 @@ upstream commit `8e13554` and keeps the full upstream history.
   and bundled in the APK unchanged, with its own README; not stored in this repository.
 - Vosk Android library (`com.alphacephei:vosk-android`, Apache 2.0) and JNA (Apache 2.0 / LGPL
   2.1 dual licensed, used under Apache 2.0): Maven dependencies.
+- sherpa-onnx 2.0.4 for Android (k2-fsa, Apache License 2.0, https://github.com/k2-fsa/sherpa-onnx)
+  and the 3D-Speaker CAM++ speaker model `3dspeaker_speech_campplus_sv_zh_en_16k-common_advanced` (Alibaba
+  DAMO Academy, Apache License 2.0, https://github.com/modelscope/3D-Speaker): downloaded by
+  `scripts/get-voiceid.sh` at build time, checked against pinned SHA-256 and bundled in the APK
+  unchanged; not stored in this repository. Used for "Only my voice" (`VoiceId.kt`, new).
 - No code from Visor (AGPL-3.0) is included.
 
 ## Code adapted from CJ (MIT)

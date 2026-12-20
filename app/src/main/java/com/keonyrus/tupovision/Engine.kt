@@ -116,6 +116,11 @@ data class UiState(
     val shareLocation: Boolean = true,
     /** False when the APK was built without the wake-word model. */
     val offlineWakeAvailable: Boolean = false,
+    /** Only the owner's voice opens it: the wake phrase is checked against a voice print. */
+    val onlyMyVoice: Boolean = false,
+    val voiceEnrolled: Boolean = false,
+    val voiceIdAvailable: Boolean = false,
+    val enrollingVoice: Boolean = false,
     val geminiKeySet: Boolean = false,
     val bargeIn: Boolean = true,
     /** A gesture on the glasses starts and stops the conversation. Not kept across restarts. */
@@ -188,6 +193,8 @@ object Engine {
   private const val LIVE_CLAW_VOICE = "Charon"
   // Live voice with the wake phrase: Gemini closes after this long with nobody talking.
   private const val LIVE_SILENCE_MS = 10_000L
+  // "Only my voice": seconds of talking recorded for the voice print.
+  private const val VOICE_ENROLL_S = 9
 
   val REQUIRED_PERMISSIONS: Array<String> =
       arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.RECORD_AUDIO)
@@ -241,6 +248,8 @@ object Engine {
   private var replyDraft: Pair<IncomingMessage, String>? = null
   // Set when the offline model failed this session; speech recognition takes over until restart.
   private var offlineWakeBroken = false
+  private var voiceId: VoiceId? = null
+  private var voicePrint: FloatArray? = null
   private val history = ArrayDeque<Turn>()
 
   // Live voice
@@ -282,6 +291,9 @@ object Engine {
           followUp = prefs.getBoolean("follow_up", true),
           shareLocation = prefs.getBoolean("share_location", true),
           offlineWakeAvailable = Hotword(app).available(),
+          onlyMyVoice = prefs.getBoolean("only_my_voice", false),
+          voiceEnrolled = VoiceId.decode(prefs.getString("voice_print", null)) != null,
+          voiceIdAvailable = VoiceId(app).available(),
           bargeIn = prefs.getBoolean("barge_in", true),
           triggerPackage =
               prefs.getString("trigger_package", null) ?: MediaWatch.DEFAULT_TRIGGER,
@@ -548,6 +560,76 @@ object Engine {
   fun setMaleVoice(value: Boolean) {
     update { it.copy(maleVoice = value) }
     prefs().edit().putBoolean("male_voice", value).apply()
+  }
+
+  fun setOnlyMyVoice(value: Boolean) {
+    update { it.copy(onlyMyVoice = value) }
+    prefs().edit().putBoolean("only_my_voice", value).apply()
+  }
+
+  /** Forgets the voice print; anyone's wake phrase works again. */
+  fun forgetVoice() {
+    prefs().edit().remove("voice_print").putBoolean("only_my_voice", false).apply()
+    voicePrint = null
+    update { it.copy(voiceEnrolled = false, onlyMyVoice = false) }
+    log("Voice print deleted: any voice opens it again")
+  }
+
+  /**
+   * Records nine seconds of the owner talking, on the glasses when they are connected, and keeps
+   * a voice print from it. Only the print stays on the phone, never the audio.
+   */
+  fun enrollVoice() {
+    if (_state.value.enrollingVoice || !_state.value.voiceIdAvailable) return
+    update { it.copy(enrollingVoice = true) }
+    scope.launch {
+      val wasWaiting = wakeJob?.isActive == true
+      wakeJob?.cancel()
+      wakeJob = null
+      delay(300)
+      val input = AudioRouter.inputDevice(app)
+      log("Recording your voice for ${VOICE_ENROLL_S} s on the ${if (input != null) "glasses" else "phone"} microphone: after the beep say oye Claw and keep talking")
+      beep()
+      try {
+        val id = voiceId ?: VoiceId(app).also { voiceId = it }
+        val pcm = id.record(input, VOICE_ENROLL_S)
+        val (print, pieces) = withContext(Dispatchers.Default) { id.enroll(pcm) }
+        voicePrint = print
+        prefs().edit().putString("voice_print", VoiceId.encode(print)).putBoolean("only_my_voice", true).apply()
+        update { it.copy(voiceEnrolled = true, onlyMyVoice = true) }
+        log("Voice print saved from ${pieces} pieces: only your voice opens it now")
+        MediaWatch.beep(starting = false)
+      } catch (e: CancellationException) {
+        throw e
+      } catch (e: Exception) {
+        log("Could not record your voice: ${e.message}")
+      } finally {
+        update { it.copy(enrollingVoice = false) }
+      }
+      if (voiceActive && wasWaiting) {
+        val key = SecureStore.get(app, GEMINI_KEY)
+        if (liveWaking && key != null) liveWaitWake(key) else listenForWake()
+      }
+    }
+  }
+
+  /** The check for the wake phrase when "Only my voice" is on, else null. */
+  private fun voiceCheck(): ((ShortArray) -> Boolean)? {
+    val s = _state.value
+    if (!s.onlyMyVoice || !s.voiceIdAvailable) return null
+    val print =
+        voicePrint ?: VoiceId.decode(prefs().getString("voice_print", null))?.also { voicePrint = it }
+        ?: return null
+    val id = voiceId ?: VoiceId(app).also { voiceId = it }
+    return { clip ->
+      val score = runCatching { id.score(clip, print) }.getOrElse {
+        log("Voice check failed (${it.message}), letting it through")
+        1f
+      }
+      val ok = score >= VoiceId.THRESHOLD
+      log("Voice check %.2f (needs %.2f): ${if (ok) "it is you" else "not your voice, ignored"}".format(score, VoiceId.THRESHOLD))
+      ok
+    }
   }
 
   fun setOfflineWake(value: Boolean) {
@@ -1240,7 +1322,7 @@ object Engine {
         scope.launch {
           val heard =
               try {
-                listener.await(input) { log("Wake model heard: $it") }
+                listener.await(input, { log("Wake model heard: $it") }, voiceCheck())
               } catch (e: CancellationException) {
                 throw e
               } catch (e: Exception) {
@@ -1960,7 +2042,7 @@ object Engine {
           var tries = 0
           while (true) {
             try {
-              heard = listener.await(input) { log("Wake model heard: $it") }
+              heard = listener.await(input, { log("Wake model heard: $it") }, voiceCheck())
               break
             } catch (e: CancellationException) {
               throw e

@@ -16,5 +16,8 @@ local.properties
 
 # Downloaded by scripts/get-wake-model.sh
 app/src/main/assets/model-es/
+# Downloaded by scripts/get-voiceid.sh
+app/libs/*.aar
+app/src/main/assets/voiceid.onnx
 tools/clips/
 tools/.venv/

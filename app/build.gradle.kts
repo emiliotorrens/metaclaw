@@ -77,5 +77,7 @@ dependencies {
   // Offline wake phrase. Vosk needs JNA as an Android AAR, not the desktop jar.
   implementation(libs.vosk.android) { exclude(group = "net.java.dev.jna") }
   implementation("net.java.dev.jna:jna:5.18.1@aar")
+  // "Only my voice": sherpa-onnx (Apache 2.0), fetched by scripts/get-voiceid.sh.
+  implementation(files("libs/sherpa-onnx-static-link-onnxruntime-2.0.4.aar"))
   testImplementation(libs.junit)
 }

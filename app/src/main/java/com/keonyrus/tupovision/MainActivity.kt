@@ -845,6 +845,38 @@ private fun SettingsSection(state: UiState, onNotificationAccess: () -> Unit) {
           onChange = { Engine.setOfflineWake(it) },
       )
       SettingSwitch(
+          title = "Only my voice",
+          subtitle =
+              when {
+                !state.voiceIdAvailable -> "This build has no voice print model (scripts/get-voiceid.sh)."
+                !state.voiceEnrolled -> "Record your voice first: then the wake phrase only works when you say it."
+                else -> "The wake phrase only works in your voice. The check shows in the log."
+              },
+          checked = state.onlyMyVoice && state.voiceEnrolled && state.voiceIdAvailable,
+          enabled = state.voiceEnrolled && state.voiceIdAvailable,
+          onChange = { Engine.setOnlyMyVoice(it) },
+      )
+      if (state.voiceIdAvailable && state.offlineWakeAvailable) {
+        Text(
+            "Best with the glasses on and started, so it records their microphone. After the beep " +
+                "say “oye Claw” and keep talking for nine seconds; only a voice print stays on the phone.",
+            style = MaterialTheme.typography.bodySmall,
+        )
+        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+          OutlinedButton(onClick = { Engine.enrollVoice() }, enabled = !state.enrollingVoice) {
+            Text(
+                when {
+                  state.enrollingVoice -> "Recording…"
+                  state.voiceEnrolled -> "Record my voice again"
+                  else -> "Record my voice"
+                })
+          }
+          if (state.voiceEnrolled) {
+            TextButton(onClick = { Engine.forgetVoice() }, enabled = !state.enrollingVoice) { Text("Delete") }
+          }
+        }
+      }
+      SettingSwitch(
           title = "Male voice",
           subtitle = "Uses a male voice of the phone's text-to-speech when it has one. The choice shows in the log.",
           checked = state.maleVoice,

@@ -32,6 +32,10 @@ jobs:
       - name: Fetch wake-phrase model
         run: scripts/get-wake-model.sh
 
+      # "Only my voice": sherpa-onnx and the 3D-Speaker model (both Apache 2.0), pinned SHA-256.
+      - name: Fetch voice print model
+        run: scripts/get-voiceid.sh
+
       # The signing key lives only in the repository's Actions secrets. Forks and pull requests do
       # not get secrets, so their builds fall back to a throwaway key.
       - name: Prepare signing key
