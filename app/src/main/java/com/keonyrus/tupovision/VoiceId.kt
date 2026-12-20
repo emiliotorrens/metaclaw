@@ -6,6 +6,7 @@ import android.media.AudioDeviceInfo
 import android.media.AudioFormat
 import android.media.AudioRecord
 import android.media.MediaRecorder
+import android.os.Build
 import com.k2fsa.sherpa.onnx.SpeakerEmbeddingExtractor
 import com.k2fsa.sherpa.onnx.SpeakerEmbeddingExtractorConfig
 import java.io.IOException
@@ -22,9 +23,10 @@ import kotlinx.coroutines.withContext
 class VoiceId(private val context: Context) {
   private var extractor: SpeakerEmbeddingExtractor? = null
 
-  /** True when the APK was built with the speaker model. */
+  /** True when the APK has the speaker model and this phone its library (arm64 only). */
   fun available(): Boolean =
-      runCatching { context.assets.list("")?.contains(MODEL) == true }.getOrDefault(false)
+      "arm64-v8a" in Build.SUPPORTED_ABIS &&
+          runCatching { context.assets.list("")?.contains(MODEL) == true }.getOrDefault(false)
 
   private fun extractor(): SpeakerEmbeddingExtractor =
       extractor

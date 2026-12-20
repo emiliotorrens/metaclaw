@@ -12,6 +12,14 @@ plugins {
 val signingKeystore: String? = System.getenv("SIGNING_KEYSTORE_FILE")
 
 android {
+  packaging {
+    jniLibs {
+      // Native libraries compressed in the APK: a much smaller download for a sideloaded app.
+      useLegacyPackaging = true
+      // The voice print library only for phones (arm64); x86_64 is for emulators.
+      excludes += "lib/x86_64/libsherpa-onnx-jni.so"
+    }
+  }
   namespace = "com.keonyrus.tupovision"
   compileSdk = 36
 
