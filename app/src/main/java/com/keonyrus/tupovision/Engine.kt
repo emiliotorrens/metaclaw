@@ -907,6 +907,9 @@ object Engine {
     update { it.copy(sessionState = value.toString()) }
     when (value) {
       DeviceSessionState.STARTED -> {
+        if (_state.value.phase == Phase.PAUSED) {
+          log("The glasses resumed the session (video ${_state.value.streamState})")
+        }
         sessionStarted = true
         startWatchJob?.cancel()
         startWatchJob = null
@@ -927,9 +930,12 @@ object Engine {
             sessionJobs +=
                 scope.launch {
                   delay(RESUME_WITHOUT_VIDEO_MS)
-                  if (_state.value.running && sessionStarted && !voiceActive && !streaming &&
-                      _state.value.streamState != StreamState.PAUSED.toString()) {
-                    log("Glasses back without video, continuing without it")
+                  // The session is back: carry on even if the video stays paused or stopped,
+                  // which happens and used to leave the voice paused for good.
+                  if (_state.value.running && sessionStarted && !voiceActive && !streaming) {
+                    log(
+                        "Glasses back without video (${_state.value.streamState}), " +
+                            "continuing without it")
                     startVoice()
                   }
                 }
@@ -991,7 +997,12 @@ object Engine {
   }
 
   private fun onStreamState(value: StreamState) {
+    val before = _state.value.streamState
     update { it.copy(streamState = value.toString()) }
+    // Kept in the log to tell apart a tap that paused the video from one that paused the session.
+    if (before != value.toString() && before != "—" && value != StreamState.STREAMING) {
+      log("Glasses video ${value.toString().lowercase()}")
+    }
     when (value) {
       StreamState.STREAMING -> {
         streaming = true
