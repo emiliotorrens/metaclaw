@@ -186,6 +186,8 @@ object Engine {
   // Let Gemini say its "let me see" before the waiting tune starts.
   private const val LIVE_CHIME_DELAY_MS = 1200L
   private const val LIVE_CLAW_VOICE = "Charon"
+  // Live voice with the wake phrase: Gemini closes after this long with nobody talking.
+  private const val LIVE_SILENCE_MS = 30_000L
 
   val REQUIRED_PERMISSIONS: Array<String> =
       arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.RECORD_AUDIO)
@@ -248,6 +250,13 @@ object Engine {
   private var liveAttempt = 0
   private var liveDrops = 0
   private var liveTurnDone = true
+  // Live voice opened by the wake phrase: Gemini only hears you between "oye Claw" and a silence.
+  private var liveWaking = false
+  private var liveSilenceJob: Job? = null
+  private var liveLastActivity = 0L
+  private var liveBeepOnReady = false
+  // Things for Gemini to say while it is closed (a late answer, a message): they open it.
+  private val pendingLiveNotes = mutableListOf<String>()
 
   // ---- setup ----
 
@@ -937,6 +946,11 @@ object Engine {
     stt = null
     tts?.stop()
     cancelLiveTools()
+    liveSilenceJob?.cancel()
+    liveSilenceJob = null
+    liveWaking = false
+    liveBeepOnReady = false
+    pendingLiveNotes.clear()
     live?.stop()
     live = null
     liveHandle = null
@@ -1177,6 +1191,11 @@ object Engine {
     tts?.stop()
     // The live session is closed too; its handle lets the next one pick the conversation up.
     cancelLiveTools()
+    liveSilenceJob?.cancel()
+    liveSilenceJob = null
+    liveWaking = false
+    liveBeepOnReady = false
+    pendingLiveNotes.clear()
     live?.stop()
     live = null
     liveAttempt = 0
@@ -1307,10 +1326,13 @@ object Engine {
     }
     val am = app.getSystemService(AudioManager::class.java)
     if (am.mode == AudioManager.MODE_IN_CALL || am.mode == AudioManager.MODE_RINGTONE) return
-    live?.let { session ->
-      // Live voice: Gemini reads it out, between turns.
+    if (live != null || liveWaking) {
+      // Live voice: Gemini reads it out, between turns, opening first if it was closed.
       val spoken = MessageRule.spoken(m.app, m.sender, m.group, if (s.messageText) m.text else null, spanish())
-      session.sendNote("A message just arrived on the phone. Read this to the user, word for word, and nothing else: $spoken")
+      val note = "A message just arrived on the phone. Read this to the user, word for word, and nothing else: $spoken"
+      val session = live
+      if (session != null && _state.value.phase != Phase.CONNECTING) session.sendNote(note)
+      else noteForClosedLive(note)
       log("Message from ${m.app} read through Live")
       return
     }
@@ -1907,8 +1929,116 @@ object Engine {
       if (wantGlasses && !onGlasses) {
         log("Glasses audio unavailable over Bluetooth, using the phone")
       }
-      if (voiceActive) connectLive(key)
+      if (!voiceActive) return@launch
+      if (useOfflineWake()) {
+        liveWaking = true
+        lastActivityAt = SystemClock.elapsedRealtime()
+        watchIdle()
+        log("Live voice opens with the wake phrase and closes after ${LIVE_SILENCE_MS / 1000} s of silence")
+        liveWaitWake(key)
+      } else {
+        log("Live voice without the offline wake phrase: Gemini hears everything until you stop")
+        connectLive(key)
+      }
     }
+  }
+
+  /** Live voice: waits for the wake phrase on the phone, sending nothing to Gemini meanwhile. */
+  private fun liveWaitWake(key: String) {
+    if (!voiceActive || !liveWaking || wakeJob?.isActive == true) return
+    if (pendingLiveNotes.isNotEmpty()) {
+      openLive(key)
+      return
+    }
+    update { it.copy(phase = Phase.LISTENING, partial = "") }
+    val listener = hotword ?: Hotword(app).also { hotword = it }
+    val input = AudioRouter.inputDevice(app)
+    log("Waiting for the wake phrase on the ${if (input != null) "glasses" else "phone"} microphone, nothing goes to Gemini")
+    wakeJob =
+        scope.launch {
+          var heard = ""
+          var tries = 0
+          while (true) {
+            try {
+              heard = listener.await(input) { log("Wake model heard: $it") }
+              break
+            } catch (e: CancellationException) {
+              throw e
+            } catch (e: Exception) {
+              // Right after Gemini closes, its microphone may not be free yet.
+              tries += 1
+              if (tries < 3) {
+                delay(700L * tries)
+                continue
+              }
+              offlineWakeBroken = true
+              liveWaking = false
+              log("Offline wake phrase failed (${e.message}), Gemini Live stays open")
+              wakeJob = null
+              if (voiceActive) connectLive(key)
+              return@launch
+            }
+          }
+          wakeJob = null
+          if (!voiceActive || !liveWaking || heard.isEmpty()) return@launch
+          log("Wake phrase heard, opening Gemini Live")
+          openLive(key)
+        }
+  }
+
+  /** Opens Gemini for one conversation; a silence closes it again. */
+  private fun openLive(key: String) {
+    wakeJob?.cancel()
+    wakeJob = null
+    markLive()
+    liveAttempt = 0
+    liveBeepOnReady = true
+    connectLive(key)
+    watchLiveSilence(key)
+  }
+
+  /** Something for Gemini to say while it waits for the wake phrase: it opens to say it. */
+  private fun noteForClosedLive(note: String) {
+    pendingLiveNotes += note
+    val key = SecureStore.get(app, GEMINI_KEY) ?: return
+    if (live == null) openLive(key)
+  }
+
+  private fun markLive() {
+    val now = SystemClock.elapsedRealtime()
+    liveLastActivity = now
+    lastActivityAt = now
+  }
+
+  private fun watchLiveSilence(key: String) {
+    liveSilenceJob?.cancel()
+    liveSilenceJob =
+        scope.launch {
+          while (voiceActive && liveWaking && live != null) {
+            delay(2000)
+            val phase = _state.value.phase
+            val busy = liveTools.isNotEmpty() || phase == Phase.SPEAKING || phase == Phase.CONNECTING ||
+                pendingLiveNotes.isNotEmpty()
+            if (busy) {
+              markLive()
+              continue
+            }
+            if (SystemClock.elapsedRealtime() - liveLastActivity >= LIVE_SILENCE_MS) {
+              log("${LIVE_SILENCE_MS / 1000} s without talking: Gemini closed until the wake phrase")
+              val session = live
+              live = null
+              session?.stop()
+              liveTurnDone = true
+              liveSilenceJob = null
+              update { it.copy(phase = Phase.LISTENING, partial = "") }
+              MediaWatch.beep(starting = false)
+              // Let Gemini's microphone go before the wake listener takes it.
+              delay(500)
+              liveWaitWake(key)
+              return@launch
+            }
+          }
+        }
   }
 
   /** Gemini Live with the agent: what Gemini answers itself and what it passes on. */
@@ -2099,7 +2229,12 @@ object Engine {
               "Claw could not be reached: $why. Tell the user briefly."
             },
         )
-    val current = live ?: return
+    val current = live
+    if (current == null || (_state.value.phase == Phase.CONNECTING && session == null)) {
+      // Gemini closed after a silence (or is opening): the answer opens it to be told.
+      if (liveWaking && voiceActive) noteForClosedLive("Claw's answer to '$question': $text. Tell the user now, briefly.")
+      return
+    }
     if (session != null && session === current) {
       current.sendToolResponse(id, name, text)
     } else {
@@ -2181,9 +2316,21 @@ object Engine {
       liveTurnDone = true
       log(if (liveAttempt < 2) "Gemini Live connected" else "Gemini Live connected, basic setup")
       update { it.copy(phase = Phase.LISTENING, error = null) }
+      markLive()
+      // Opened by the wake phrase: the pip says it is listening now.
+      if (liveBeepOnReady) {
+        liveBeepOnReady = false
+        if (pendingLiveNotes.isEmpty()) beep()
+      }
+      if (pendingLiveNotes.isNotEmpty()) {
+        val notes = pendingLiveNotes.toList()
+        pendingLiveNotes.clear()
+        notes.forEach { owner?.sendNote(it) }
+      }
     }
 
     override fun onUserText(delta: String) = onMain {
+      markLive()
       if (liveTurnDone) {
         liveTurnDone = false
         update { it.copy(question = delta, answer = "") }
@@ -2193,6 +2340,7 @@ object Engine {
     }
 
     override fun onModelText(delta: String) = onMain {
+      markLive()
       if (liveTurnDone) {
         liveTurnDone = false
         update { it.copy(question = "", answer = delta) }
@@ -2202,11 +2350,13 @@ object Engine {
     }
 
     override fun onModelSpeaking(speaking: Boolean) = onMain {
+      markLive()
       val idle = if (liveTools.isEmpty()) Phase.LISTENING else Phase.THINKING
       update { it.copy(phase = if (speaking) Phase.SPEAKING else idle) }
     }
 
     override fun onToolCall(id: String, name: String, args: JSONObject) = onMain {
+      markLive()
       owner?.let { handleLiveTool(it, id, name, args) }
     }
 
