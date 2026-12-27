@@ -194,6 +194,7 @@ object Engine {
   // Live voice with the wake phrase: Gemini closes after this long with nobody talking.
   private const val LIVE_SILENCE_MS = 10_000L
   private const val LIVE_MAX_ASKS = 2
+  private const val ACTIVE_PHRASE_MAX_MS = 6000L
   // "Only my voice": seconds of talking recorded for the voice print.
   private const val VOICE_ENROLL_S = 9
 
@@ -1207,16 +1208,7 @@ object Engine {
       }
       if (!voiceActive) return@launch
 
-      val speech = tts ?: Tts(app) { ok -> if (!ok) log("Text-to-speech failed to start") }.also { tts = it }
-      withTimeoutOrNull(3000) { while (!speech.ready) delay(50) }
-      if (!speech.configure(speechLanguage(), routed)) {
-        log("The phone has no text-to-speech voice for ${speechLanguage()}")
-      }
-      if (settings.maleVoice) {
-        val chosen = speech.preferMaleVoice(speechLanguage())
-        if (chosen != null) log("Voice: $chosen")
-        else log("No male voice found. Available: ${speech.voiceNames(speechLanguage()).joinToString()}")
-      }
+      prepareSpeech(settings, routed)
 
       val recognizer = stt ?: Stt(app, sttCallbacks).also { stt = it }
       if (!recognizer.isAvailable()) {
@@ -1502,6 +1494,20 @@ object Engine {
     messageQueue.clear()
     replyTarget = null
     replyDraft = null
+  }
+
+  /** The phone's text-to-speech, ready in the user's language on the current audio path. */
+  private suspend fun prepareSpeech(settings: UiState, routed: Boolean) {
+    val speech = tts ?: Tts(app) { ok -> if (!ok) log("Text-to-speech failed to start") }.also { tts = it }
+    withTimeoutOrNull(3000) { while (!speech.ready) delay(50) }
+    if (!speech.configure(speechLanguage(), routed)) {
+      log("The phone has no text-to-speech voice for ${speechLanguage()}")
+    }
+    if (settings.maleVoice) {
+      val chosen = speech.preferMaleVoice(speechLanguage())
+      if (chosen != null) log("Voice: $chosen")
+      else log("No male voice found. Available: ${speech.voiceNames(speechLanguage()).joinToString()}")
+    }
   }
 
   private fun activePhrase(): String =
@@ -2028,6 +2034,18 @@ object Engine {
         log("Glasses audio unavailable over Bluetooth, using the phone")
       }
       if (!voiceActive) return@launch
+      // As in the normal voice mode: you know it is on without looking at the phone. Said before
+      // the microphone opens, so it does not hear itself.
+      if (_state.value.clawMode) {
+        withTimeoutOrNull(ACTIVE_PHRASE_MAX_MS) {
+          prepareSpeech(_state.value, onGlasses)
+          if (voiceActive) {
+            tts?.speak(activePhrase())
+            awaitSpeechEnd()
+          }
+        }
+        if (!voiceActive) return@launch
+      }
       if (useOfflineWake()) {
         liveWaking = true
         lastActivityAt = SystemClock.elapsedRealtime()
