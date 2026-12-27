@@ -121,7 +121,46 @@ class Hotword(private val context: Context) {
     }
   }
 
+  /**
+   * A listener for the stop words over audio somebody else records, or null while the model is
+   * not loaded. Use it and close it on one thread.
+   */
+  fun stopWords(): StopWords? = model?.let { StopWords(Recognizer(it, RATE.toFloat(), StopRule.GRAMMAR)) }
+
+  class StopWords(private val recognizer: Recognizer) : AutoCloseable {
+    private var last = ""
+    private var heldBytes = 0
+
+    init {
+      recognizer.setWords(true)
+    }
+
+    /** Feeds 16 kHz mono PCM; true when a stop word was said on its own. */
+    fun hears(pcm: ByteArray, size: Int): Boolean {
+      if (recognizer.acceptWaveForm(pcm, size)) {
+        last = ""
+        heldBytes = 0
+        return StopRule.stops(settledWords(recognizer.result))
+      }
+      // A partial result is a guess that may still grow into a sentence: wait until it settles.
+      val heard = JSONObject(recognizer.partialResult).optString("partial")
+      heldBytes = if (heard == last) heldBytes + size else 0
+      last = heard
+      return heldBytes >= STOP_HOLD_BYTES && StopRule.stops(WakeRule.fromPartial(heard))
+    }
+
+    fun reset() {
+      recognizer.reset()
+      last = ""
+      heldBytes = 0
+    }
+
+    override fun close() = recognizer.close()
+  }
+
   companion object {
+    // 640 ms of 16-bit audio with the same partial result.
+    private const val STOP_HOLD_BYTES = RATE * 2 * 64 / 100
     private const val TAG = "Hotword"
     private const val ASSET = "model-es"
     const val RATE = 16_000

@@ -226,6 +226,8 @@ object Engine {
   private var audioWatchRegistered = false
   // Live voice with the agent: questions Gemini passed to the agent, by tool call id.
   private val liveTools = mutableMapOf<String, Job>()
+  // Questions the user is waiting on; until they are answered only a stop word is listened to.
+  private val liveAsking = mutableMapOf<String, GeminiLive>()
 
   // Voice
   private var stt: Stt? = null
@@ -2254,6 +2256,8 @@ object Engine {
     log("Asking the agent: $question" + if (look) " (with picture)" else "")
     update { it.copy(phase = Phase.THINKING, question = question) }
     val startedAt = SystemClock.elapsedRealtime()
+    liveAsking[id] = session
+    holdLiveMic()
     liveTools[id] =
         scope.launch {
           var handedOff = false
@@ -2296,6 +2300,8 @@ object Engine {
             val quick = withTimeoutOrNull(LIVE_CLAW_WAIT_MS) { result.await() }
             chime.cancel()
             AudioRouter.setThinking(false)
+            liveAsking.remove(id)
+            holdLiveMic()
             if (quick != null) {
               liveTools.remove(id)
               deliverAnswer(session, id, name, question, quick, startedAt)
@@ -2317,11 +2323,39 @@ object Engine {
             chime.cancel()
             if (!handedOff) askJob?.cancel()
             liveTools.remove(id)
+            liveAsking.remove(id)
+            holdLiveMic()
             if (liveTools.isEmpty()) AudioRouter.setThinking(false)
           }
         }
     // It may have finished before it was stored, e.g. without a token.
     if (liveTools[id]?.isCompleted == true) liveTools.remove(id)
+  }
+
+  /** While a question is waiting for its answer, Gemini hears nothing and only stop words count. */
+  private fun holdLiveMic() {
+    live?.held = liveAsking.isNotEmpty()
+  }
+
+  /** "Para" while the agent thinks: drops the question and tells Gemini not to insist. */
+  private fun stopLiveAsk() {
+    if (liveAsking.isEmpty()) return
+    log("Stop word heard, question dropped")
+    val dropped = liveAsking.toMap()
+    liveAsking.clear()
+    dropped.forEach { (id, session) ->
+      liveTools.remove(id)?.cancel()
+      if (session === live) {
+        session.sendToolResponse(
+            id,
+            "ask_claw",
+            "The user said stop and no longer wants this. Say only \"Vale\" and wait. Do not ask again.",
+        )
+      }
+    }
+    AudioRouter.setThinking(false)
+    holdLiveMic()
+    update { it.copy(phase = Phase.LISTENING) }
   }
 
   /** The agent's answer to Gemini: as the tool result, or as a note when the call is over. */
@@ -2393,6 +2427,7 @@ object Engine {
   private fun cancelLiveTools() {
     liveTools.values.forEach { it.cancel() }
     liveTools.clear()
+    liveAsking.clear()
     AudioRouter.setThinking(false)
   }
 
@@ -2414,9 +2449,11 @@ object Engine {
             tools = if (claw) clawLiveTools() else null,
             voice = if (claw) LIVE_CLAW_VOICE else null,
             continuousVideo = !claw,
+            stopWords = { hotword?.stopWords() },
         )
     events.owner = session
     live = session
+    holdLiveMic()
     update { it.copy(phase = Phase.CONNECTING, partial = "") }
     session.start()
   }
@@ -2485,6 +2522,8 @@ object Engine {
       ids.forEach { liveTools.remove(it)?.cancel() }
       if (liveTools.isEmpty()) AudioRouter.setThinking(false)
     }
+
+    override fun onStopWord() = onMain { stopLiveAsk() }
 
     override fun onTurnComplete() = onMain { liveTurnDone = true }
 

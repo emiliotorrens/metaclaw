@@ -50,6 +50,8 @@ class GeminiLive(
     private val voice: String? = null,
     /** False: no video stream, only the pictures passed to [sendFrame]. */
     private val continuousVideo: Boolean = true,
+    /** Listens for "para" and the like while [held]; called and closed on the microphone thread. */
+    private val stopWords: (() -> Hotword.StopWords?)? = null,
 ) {
   interface Events {
     fun onReady()
@@ -77,6 +79,9 @@ class GeminiLive(
 
     /** The model dropped tool calls it no longer waits for, usually because the user spoke. */
     fun onToolCancelled(ids: List<String>) {}
+
+    /** The user said a stop word while the microphone was [held]. */
+    fun onStopWord() {}
   }
 
   companion object {
@@ -104,6 +109,9 @@ class GeminiLive(
   @Volatile private var ready = false
   @Volatile private var stopped = false
   @Volatile private var closedReported = false
+
+  /** While the agent thinks: Gemini hears silence and only the stop words count. */
+  @Volatile var held = false
 
   private val voiceQueue = LinkedBlockingQueue<ByteArray>()
   @Volatile private var track: AudioTrack? = null
@@ -346,6 +354,8 @@ class GeminiLive(
     }
     var echoCanceler: AcousticEchoCanceler? = null
     var noiseSuppressor: NoiseSuppressor? = null
+    var stopListener: Hotword.StopWords? = null
+    var wasHeld = false
     try {
       if (inputDevice != null) record.setPreferredDevice(inputDevice)
       if (AcousticEchoCanceler.isAvailable()) {
@@ -368,7 +378,24 @@ class GeminiLive(
         if (read == 0 || !ready) continue
         // The thinking cue leaks into the microphone and Gemini takes it for a song it is being
         // asked about, so it hears silence while the cue plays.
-        val muted = (!bargeIn && speaking) || AudioRouter.chimeAudible
+        val holding = held
+        if (holding) {
+          if (!wasHeld) {
+            if (stopListener == null) {
+              stopListener =
+                  runCatching { stopWords?.invoke() }
+                      .onFailure { events.onLog("Stop words unavailable: ${it.message}") }
+                      .getOrNull()
+            }
+            stopListener?.reset()
+          }
+          if (stopListener?.hears(chunk, read) == true) {
+            held = false
+            events.onStopWord()
+          }
+        }
+        wasHeld = holding
+        val muted = holding || (!bargeIn && speaking) || AudioRouter.chimeAudible
         val payload = Base64.encodeToString(if (muted) silence else chunk, 0, read, Base64.NO_WRAP)
         socket?.send("$head$payload\"}}}")
       }
@@ -377,6 +404,7 @@ class GeminiLive(
       runCatching { echoCanceler?.release() }
       runCatching { noiseSuppressor?.release() }
       record.release()
+      runCatching { stopListener?.close() }
     }
   }
 

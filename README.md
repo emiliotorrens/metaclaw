@@ -151,6 +151,11 @@ talking it closes again and goes back to waiting for the phrase. A late answer f
 an incoming message opens it by itself to be told. Without the offline wake model, Gemini hears
 everything until you stop.
 
+While your agent thinks (up to 25 seconds, with the waiting tune), Gemini hears nothing, so neither
+the tune nor people talking nearby confuse it. The phone listens only for a stop word said on its
+own: *"para"*, *"cancela"*, *"déjalo"*, *"basta"* or *"cállate"*. That drops the question; anything
+your agent had already done stays done.
+
 ### Car and taking the glasses off
 
 - **Other Bluetooth headsets.** Call audio goes to the glasses, picked by their Bluetooth name
