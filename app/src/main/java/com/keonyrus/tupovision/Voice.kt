@@ -8,6 +8,7 @@ import android.media.AudioFormat
 import android.media.AudioManager
 import android.media.AudioTrack
 import android.os.Bundle
+import android.os.SystemClock
 import android.speech.RecognitionListener
 import android.speech.RecognizerIntent
 import android.speech.SpeechRecognizer
@@ -202,6 +203,7 @@ class Tts(context: Context, private val onReady: (Boolean) -> Unit) {
  */
 object AudioRouter {
   private const val ROUTE_TIMEOUT_MS = 3000L
+  private const val CHIME_TAIL_MS = 600L
   private const val KEEP_ALIVE_RATE = 16000
   private var routed = false
   private var previousMode = AudioManager.MODE_NORMAL
@@ -219,6 +221,11 @@ object AudioRouter {
   // While set, the call-audio track plays the thinking chime instead of silence.
   @Volatile private var thinking = false
   @Volatile private var chimePos = 0
+  @Volatile private var chimeEndedAt = 0L
+
+  /** True while the thinking cue is heard, plus a moment for what is still on its way by Bluetooth. */
+  val chimeAudible: Boolean
+    get() = thinking || SystemClock.elapsedRealtime() - chimeEndedAt < CHIME_TAIL_MS
 
   val isRouted: Boolean
     get() = routed
@@ -231,6 +238,7 @@ object AudioRouter {
   fun setThinking(on: Boolean) {
     if (on == thinking) return
     chimePos = 0
+    if (!on) chimeEndedAt = SystemClock.elapsedRealtime()
     thinking = on
     if (on && keepAliveToken == null) startStandaloneChime()
   }

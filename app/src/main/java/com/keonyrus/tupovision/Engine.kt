@@ -2158,7 +2158,8 @@ object Engine {
           "access the location; for where the user is, what is near, how to get somewhere or " +
           "the weather here, call ask_claw. " +
           "Before calling ask_claw say only two or three words, like \"Lo miro\" or \"Un " +
-          "momento\", then call it: a waiting tune plays while Claw works. Write the question " +
+          "momento\", then call it: a waiting tune plays while Claw works. It is not the user's: " +
+          "never comment on it or try to name it. Write the question " +
           "complete and self-contained, because Claw does not hear this conversation: include " +
           "names, dates and what \"this\" or \"here\" refers to. Set look to true when Claw " +
           "needs to see what is in front of the user. " +

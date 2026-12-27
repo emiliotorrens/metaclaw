@@ -366,7 +366,9 @@ class GeminiLive(
         val read = record.read(chunk, 0, chunk.size)
         if (read < 0) break
         if (read == 0 || !ready) continue
-        val muted = !bargeIn && speaking
+        // The thinking cue leaks into the microphone and Gemini takes it for a song it is being
+        // asked about, so it hears silence while the cue plays.
+        val muted = (!bargeIn && speaking) || AudioRouter.chimeAudible
         val payload = Base64.encodeToString(if (muted) silence else chunk, 0, read, Base64.NO_WRAP)
         socket?.send("$head$payload\"}}}")
       }
