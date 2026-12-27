@@ -21,3 +21,4 @@ app/libs/*.aar
 app/src/main/assets/voiceid.onnx
 tools/clips/
 tools/.venv/
+__pycache__/

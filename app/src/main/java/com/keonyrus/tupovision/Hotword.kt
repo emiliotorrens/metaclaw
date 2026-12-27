@@ -159,11 +159,11 @@ class Hotword(private val context: Context) {
   }
 
   companion object {
-    // 640 ms of 16-bit audio with the same partial result.
-    private const val STOP_HOLD_BYTES = RATE * 2 * 64 / 100
     private const val TAG = "Hotword"
     private const val ASSET = "model-es"
     const val RATE = 16_000
+    // 640 ms of 16-bit audio with the same partial result.
+    private const val STOP_HOLD_BYTES = RATE * 2 * 64 / 100
     // 128 ms of audio per read.
     private const val FRAME = 2048
     // Two seconds kept; the last 1.6 s (the wake phrase) are checked.
