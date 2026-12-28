@@ -173,6 +173,9 @@ your agent had already done stays done.
   take photos or videos. Meta's toolkit (1.0.1) receives the request and drops it; apps cannot
   see it. Stop MetaClaw (long press with standby, Stop, or wait for the two-minute rest) and the
   button works again.
+  With live voice and the offline wake phrase, MetaClaw lets the camera go while it waits for the
+  phrase and opens it when it hears it, to leave the button free in between (not yet confirmed on
+  real glasses).
 - **Voice.** Answers use the phone's text-to-speech; "Male voice" picks a male system voice when
   the phone has one (the chosen voice is shown in the log).
 

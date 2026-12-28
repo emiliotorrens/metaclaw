@@ -186,6 +186,8 @@ object Engine {
   private const val RECONNECT_GIVE_UP_MS = 15L * 60L * 1000L
   // Back from a pause without video: the voice carries on without the picture after this long.
   private const val RESUME_WITHOUT_VIDEO_MS = 4000L
+  /** How long a picture waits for a camera that was let go to open again. */
+  private const val CAMERA_OPEN_WAIT_MS = 8000L
   // Live voice with the agent: how long Gemini waits for the agent before saying it is still on it.
   private const val LIVE_CLAW_WAIT_MS = 25_000L
   // Let Gemini say its "let me see" before the waiting tune starts.
@@ -216,8 +218,9 @@ object Engine {
   private var camera: Camera? = null
   private var stream: Stream? = null
   private val sessionJobs = ArrayList<Job>()
+  private val cameraJobs = ArrayList<Job>()
   private var sessionStarted = false
-  private var streaming = false
+  @Volatile private var streaming = false
   private var serviceStarted = false
   // Reconnection: the loop that reopens a dropped session, the watchdog on a session that never
   // starts, and whether the voice paused only because the glasses' audio link dropped.
@@ -916,7 +919,10 @@ object Engine {
         sessionStarted = true
         startWatchJob?.cancel()
         startWatchJob = null
-        if (camera == null) {
+        if (camera == null && cameraOnDemand()) {
+          // The camera opens with the wake phrase, so the capture button is free meanwhile.
+          if (!voiceActive) startVoice()
+        } else if (camera == null) {
           attachCamera(current)
         } else {
           resumeIfReady()
@@ -968,12 +974,12 @@ object Engine {
               camera = added
               val video = added.stream
               stream = video
-              sessionJobs +=
+              cameraJobs +=
                   scope.launch(Dispatchers.Default) {
                     video.videoStream.collect { frame -> Frames.offer(frame) }
                   }
-              sessionJobs += scope.launch { video.state.collect { onStreamState(it) } }
-              sessionJobs +=
+              cameraJobs += scope.launch { video.state.collect { onStreamState(it) } }
+              cameraJobs +=
                   scope.launch {
                     video.errorStream.collect { error ->
                       log("Video stream error: ${error.description}")
@@ -983,7 +989,7 @@ object Engine {
                 log("Video stream did not start: ${error.description}")
               }
               // Voice still works if the picture never arrives; say so and carry on without it.
-              sessionJobs +=
+              cameraJobs +=
                   scope.launch {
                     delay(STREAM_WAIT_MS)
                     if (_state.value.running && !streaming && !voiceActive) {
@@ -993,10 +999,61 @@ object Engine {
                   }
             },
             onFailure = { error, _ ->
-              fail("Glasses camera unavailable: ${error.description}")
-              shutdown()
+              if (voiceActive) {
+                // Opened on demand: the conversation goes on without a picture.
+                log("Glasses camera unavailable: ${error.description}")
+              } else {
+                fail("Glasses camera unavailable: ${error.description}")
+                shutdown()
+              }
             },
         )
+  }
+
+  /**
+   * Live voice with the wake phrase only needs the camera during a conversation. While an app
+   * holds it, the capture button on the glasses does nothing.
+   */
+  private fun cameraOnDemand(): Boolean = _state.value.liveMode && useOfflineWake()
+
+  /** Opens the camera if it was let go. Main thread only. */
+  private fun openCamera() {
+    val current = session ?: return
+    if (camera != null || !sessionStarted || !_state.value.running) return
+    Frames.reset()
+    log("Opening the glasses camera")
+    attachCamera(current)
+  }
+
+  /** Detaches the camera and keeps the session. Main thread only. */
+  private fun releaseCamera() {
+    val held = camera ?: return
+    // First, so the stream closing is not taken for a tap that pauses the conversation.
+    cameraJobs.forEach { it.cancel() }
+    cameraJobs.clear()
+    camera = null
+    stream = null
+    streaming = false
+    runCatching { held.stop() }
+    runCatching { session?.removeCamera() }
+        .onFailure { log("Could not detach the camera: ${it.message}") }
+    Frames.reset()
+    update { it.copy(streamState = "—") }
+    log("Glasses camera released")
+  }
+
+  /** Before a picture: opens the camera if needed and waits for its first frame. */
+  private suspend fun awaitCamera() {
+    val opening =
+        withContext(Dispatchers.Main) {
+          val wasOff = camera == null
+          openCamera()
+          camera != null && (wasOff || cameraOnDemand())
+        }
+    if (!opening) return
+    withTimeoutOrNull(CAMERA_OPEN_WAIT_MS) {
+      while (!streaming || Frames.count == 0L) delay(100)
+    } ?: log("The glasses camera did not open in ${CAMERA_OPEN_WAIT_MS / 1000} s")
   }
 
   private fun onStreamState(value: StreamState) {
@@ -1014,8 +1071,10 @@ object Engine {
       // A single tap on the temple pauses the stream and a second one resumes it; the
       // conversation follows, which makes the tap a hands-free pause button.
       StreamState.PAUSED -> {
+        // A camera opening in the middle of a conversation may pass through here: not a tap.
+        val tapped = streaming || !cameraOnDemand()
         streaming = false
-        pauseVoice("Paused. Tap the temple to continue")
+        if (tapped) pauseVoice("Paused. Tap the temple to continue")
       }
       StreamState.STOPPED,
       StreamState.CLOSED -> streaming = false
@@ -1059,6 +1118,8 @@ object Engine {
     AudioRouter.disable(app)
     sessionJobs.forEach { it.cancel() }
     sessionJobs.clear()
+    cameraJobs.forEach { it.cancel() }
+    cameraJobs.clear()
     runCatching { camera?.stop() }
     runCatching { session?.stop() }
     camera = null
@@ -1091,6 +1152,8 @@ object Engine {
     startWatchJob = null
     sessionJobs.forEach { it.cancel() }
     sessionJobs.clear()
+    cameraJobs.forEach { it.cancel() }
+    cameraJobs.clear()
     runCatching { camera?.stop() }
     runCatching { session?.stop() }
     camera = null
@@ -1887,6 +1950,7 @@ object Engine {
 
   /** Runs off the main thread. Video frames are instant; a photo is sharper but takes longer. */
   private suspend fun acquireFrame(): ByteArray? {
+    awaitCamera()
     val photoFirst = _state.value.photoMode
     if (photoFirst) capturePhotoJpeg()?.let { return it }
     Frames.latestJpeg()?.let { return it }
@@ -2066,6 +2130,7 @@ object Engine {
       openLive(key)
       return
     }
+    releaseCamera()
     update { it.copy(phase = Phase.LISTENING, partial = "") }
     val listener = hotword ?: Hotword(app).also { hotword = it }
     val input = AudioRouter.inputDevice(app)
@@ -2099,6 +2164,7 @@ object Engine {
           if (!voiceActive || !liveWaking || heard.isEmpty()) return@launch
           log("Wake phrase heard, opening Gemini Live")
           openLive(key)
+          openCamera()
         }
   }
 
