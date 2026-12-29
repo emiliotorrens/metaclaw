@@ -23,6 +23,7 @@ import androidx.browser.customtabs.CustomTabsIntent
 import com.meta.wearable.dat.camera.Camera
 import com.meta.wearable.dat.camera.Stream
 import com.meta.wearable.dat.camera.addCamera
+import com.meta.wearable.dat.camera.removeCamera
 import com.meta.wearable.dat.camera.types.PhotoData
 import com.meta.wearable.dat.camera.types.StreamConfiguration
 import com.meta.wearable.dat.camera.types.StreamState
@@ -1035,8 +1036,9 @@ object Engine {
     stream = null
     streaming = false
     runCatching { held.stop() }
-    runCatching { session?.removeCamera() }
-        .onFailure { log("Could not detach the camera: ${it.message}") }
+    session?.removeCamera()?.onFailure { error, _ ->
+      log("Could not detach the camera: ${error.description}")
+    }
     Frames.reset()
     update { it.copy(streamState = "—") }
     log("Glasses camera released")
