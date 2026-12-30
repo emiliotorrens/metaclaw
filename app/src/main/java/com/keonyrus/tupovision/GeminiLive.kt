@@ -118,6 +118,9 @@ class GeminiLive(
   @Volatile private var speaking = false
   // Bumped on every interruption so the player drops the chunk it is in the middle of.
   @Volatile private var playbackEpoch = 0
+  // Whether the model is still sending the current answer, and whether the rest of it is unwanted.
+  @Volatile private var answering = false
+  @Volatile private var discarding = false
 
   private val threads = CopyOnWriteArrayList<Thread>()
 
@@ -247,18 +250,27 @@ class GeminiLive(
     }
     val content = message.optJSONObject("serverContent")
     if (content != null) {
-      if (content.optBoolean("interrupted")) interruptPlayback()
+      if (content.optBoolean("interrupted")) {
+        answering = false
+        discarding = false
+        interruptPlayback()
+      }
       val parts = content.optJSONObject("modelTurn")?.optJSONArray("parts")
       if (parts != null) {
+        answering = true
         for (i in 0 until parts.length()) {
           val data = parts.optJSONObject(i)?.optJSONObject("inlineData")?.optString("data")
-          if (!data.isNullOrEmpty()) voiceQueue.offer(Base64.decode(data, Base64.DEFAULT))
+          if (!data.isNullOrEmpty() && !discarding) voiceQueue.offer(Base64.decode(data, Base64.DEFAULT))
         }
       }
       val heard = content.optJSONObject("inputTranscription")?.optString("text")
       if (!heard.isNullOrEmpty()) events.onUserText(heard)
       val said = content.optJSONObject("outputTranscription")?.optString("text")
       if (!said.isNullOrEmpty()) events.onModelText(said)
+      if (content.optBoolean("generationComplete") || content.optBoolean("turnComplete")) {
+        answering = false
+        discarding = false
+      }
       if (content.optBoolean("turnComplete")) events.onTurnComplete()
     }
     val resumption = message.optJSONObject("sessionResumptionUpdate")
@@ -476,6 +488,15 @@ class GeminiLive(
       runCatching { player.stop() }
       player.release()
     }
+  }
+
+  /**
+   * Silences the model from the app, e.g. on a gesture. [restOfAnswer] also drops what is still
+   * to come of this answer; false when a reply to a tool call follows and must be heard.
+   */
+  fun cutVoice(restOfAnswer: Boolean) {
+    if (restOfAnswer && answering) discarding = true
+    interruptPlayback()
   }
 
   /** The user started talking over the model: drop everything not yet played. */

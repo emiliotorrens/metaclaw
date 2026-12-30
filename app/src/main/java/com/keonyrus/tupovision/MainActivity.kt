@@ -69,6 +69,7 @@ import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Switch
 import androidx.compose.material3.Text
@@ -273,6 +274,7 @@ internal fun Screen(
       if (!state.liveMode) ChatGptSection(state, onSignIn)
     }
     SettingsSection(state, onNotificationAccess)
+    GesturesSection(state)
     if (state.clawMode) MessagesSection(state, onNotificationAccess)
     LogSection(state, onCopyLog)
     Text(
@@ -912,6 +914,55 @@ private fun SettingsSection(state: UiState, onNotificationAccess: () -> Unit) {
         singleLine = true,
         modifier = Modifier.fillMaxWidth(),
     )
+  }
+}
+
+@Composable
+private fun GesturesSection(state: UiState) {
+  Section("Gestures", summary = if (state.gestures) state.gestureAction.label else "Off") {
+    SettingSwitch(
+        title = "Double tap on the temple (experimental)",
+        subtitle =
+            "While MetaClaw waits, a double tap does what you pick below. While it thinks or " +
+                "talks, it cuts it off. Only while MetaClaw is running. The capture button is " +
+                "not touched; sliding on the temple may stop changing the volume meanwhile.",
+        checked = state.gestures,
+        enabled = true,
+        onChange = { Engine.setGestures(it) },
+    )
+    if (state.gestures) {
+      GestureAction.entries.forEach { action ->
+        Row(
+            modifier = Modifier.fillMaxWidth().clickable { Engine.setGestureAction(action) },
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+          RadioButton(
+              selected = state.gestureAction == action,
+              onClick = { Engine.setGestureAction(action) },
+          )
+          Column(modifier = Modifier.weight(1f)) {
+            Text(action.label, style = MaterialTheme.typography.bodyLarge)
+            Text(action.hint, style = MaterialTheme.typography.bodySmall, color = Muted)
+          }
+        }
+      }
+      if (state.gestureAction == GestureAction.CUSTOM) {
+        OutlinedTextField(
+            value = state.gesturePhrase,
+            onValueChange = { Engine.setGesturePhrase(it) },
+            label = { Text("What to ask on a double tap") },
+            supportingText = {
+              Text("E.g. “dime el precio y si es caro”. Empty: What am I seeing?")
+            },
+            modifier = Modifier.fillMaxWidth(),
+        )
+      }
+      Text(
+          "Every gesture the glasses send shows in the log as “Gesture received”.",
+          style = MaterialTheme.typography.bodySmall,
+          color = Muted,
+      )
+    }
   }
 }
 

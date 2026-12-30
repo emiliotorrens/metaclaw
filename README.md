@@ -104,6 +104,25 @@ MetaClaw is stopped or resting it holds the play button with a moment of silence
 back, and it is taken again after 30 quiet seconds. While MetaClaw runs, a tap still pauses it;
 stop with Stop, the rest or Meta's own gestures.
 
+### Double tap on the temple
+
+Optional, off by default and experimental: MetaClaw → **Gestures**. While MetaClaw is waiting, a
+double tap on the temple does one thing you pick, without saying a word:
+
+- **What am I seeing?** A short description of what is in front of you; if it is mostly text, it
+  reads it.
+- **Read it to me.** The text as it is, not summed up.
+- **Translate it.** The text in your language.
+- **Listen to me.** Same as the wake phrase.
+- **My own request.** Any sentence you write, sent with a picture.
+
+While MetaClaw thinks or talks, the double tap cuts it off instead. It works with live voice and
+without it, only while MetaClaw is running. It uses Meta's `mwdat-inputs` module, which Meta labels
+experimental: it needs Developer Mode, and apps using it cannot be published yet. MetaClaw asks
+only for the temple, not the capture button. The glasses then send every touch on it to MetaClaw,
+so sliding may not change the volume meanwhile. Every gesture received is written to the log. Not
+yet confirmed on real glasses.
+
 ### Taking photos by voice
 
 Say *"oye Claw, haz una foto"* (or *"hey Claw, take a photo"*). The glasses take a full-quality

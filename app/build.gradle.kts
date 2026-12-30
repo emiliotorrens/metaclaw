@@ -82,6 +82,7 @@ dependencies {
   implementation(libs.okhttp)
   implementation(libs.mwdat.core)
   implementation(libs.mwdat.camera)
+  implementation(libs.mwdat.inputs)
   // Offline wake phrase. Vosk needs JNA as an Android AAR, not the desktop jar.
   implementation(libs.vosk.android) { exclude(group = "net.java.dev.jna") }
   implementation("net.java.dev.jna:jna:5.18.1@aar")

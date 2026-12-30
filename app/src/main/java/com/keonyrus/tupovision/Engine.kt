@@ -36,6 +36,13 @@ import com.meta.wearable.dat.core.session.DeviceSessionState
 import com.meta.wearable.dat.core.types.Permission
 import com.meta.wearable.dat.core.types.PermissionStatus
 import com.meta.wearable.dat.core.types.RegistrationState
+import com.meta.wearable.dat.inputs.Inputs
+import com.meta.wearable.dat.inputs.addInputs
+import com.meta.wearable.dat.inputs.removeInputs
+import com.meta.wearable.dat.inputs.types.InputEvent
+import com.meta.wearable.dat.inputs.types.InputSource
+import com.meta.wearable.dat.inputs.types.InputsConfiguration
+import com.meta.wearable.dat.inputs.types.InputsState
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
@@ -145,6 +152,10 @@ data class UiState(
     val messageReply: Boolean = true,
     /** Comma-separated names (people or groups) that are never read. */
     val messageMuted: String = "",
+    /** The double tap on the temple, through Meta's experimental inputs module. */
+    val gestures: Boolean = false,
+    val gestureAction: GestureAction = GestureAction.SEE,
+    val gesturePhrase: String = "",
     val log: List<String> = emptyList(),
 )
 
@@ -200,6 +211,17 @@ object Engine {
   private const val ACTIVE_PHRASE_MAX_MS = 6000L
   // "Only my voice": seconds of talking recorded for the voice print.
   private const val VOICE_ENROLL_S = 9
+  // Gestures: asked for right as the session starts, the glasses fail without saying so.
+  private const val INPUTS_START_DELAY_MS = 1000L
+  private const val INPUTS_RETRY_DELAY_MS = 1500L
+  private const val INPUTS_MAX_RETRIES = 5
+  // Gestures that worked for this long start the count of retries again.
+  private const val INPUTS_STABLE_MS = 30_000L
+  // How long a paused video waits to learn whether a double tap paused it, and how close they are.
+  private const val TAP_SETTLE_MS = 700L
+  private const val TAP_NEAR_MS = 1500L
+  // Between letting one listener go and the next one taking the microphone.
+  private const val MIC_HANDOVER_MS = 300L
 
   val REQUIRED_PERMISSIONS: Array<String> =
       arrayOf(Manifest.permission.BLUETOOTH_CONNECT, Manifest.permission.RECORD_AUDIO)
@@ -222,6 +244,13 @@ object Engine {
   private val cameraJobs = ArrayList<Job>()
   private var sessionStarted = false
   @Volatile private var streaming = false
+  // Gestures on the temple: one job holds the attach and its collectors.
+  private var inputs: Inputs? = null
+  private var inputsJob: Job? = null
+  private var inputsRetries = 0
+  private var inputsActiveAt = 0L
+  private var lastDoubleTapAt = 0L
+  private var lastDragLogAt = 0L
   private var serviceStarted = false
   // Reconnection: the loop that reopens a dropped session, the watchdog on a session that never
   // starts, and whether the voice paused only because the glasses' audio link dropped.
@@ -315,6 +344,9 @@ object Engine {
           messageText = prefs.getBoolean("message_text", true),
           messageReply = prefs.getBoolean("message_reply", true),
           messageMuted = prefs.getString("message_muted", "") ?: "",
+          gestures = prefs.getBoolean("gestures", false),
+          gestureAction = GestureAction.of(prefs.getString("gesture_action", null)),
+          gesturePhrase = prefs.getString("gesture_phrase", "") ?: "",
       )
     }
     refreshEnvironment()
@@ -558,6 +590,25 @@ object Engine {
   fun setMessageMuted(value: String) {
     update { it.copy(messageMuted = value) }
     prefs().edit().putString("message_muted", value).apply()
+  }
+
+  /** Takes effect at once, also in the middle of a conversation. */
+  fun setGestures(value: Boolean) {
+    update { it.copy(gestures = value) }
+    prefs().edit().putBoolean("gestures", value).apply()
+    inputsRetries = 0
+    val current = session
+    if (value && current != null && sessionStarted) startInputs(current) else if (!value) stopInputs()
+  }
+
+  fun setGestureAction(value: GestureAction) {
+    update { it.copy(gestureAction = value) }
+    prefs().edit().putString("gesture_action", value.id).apply()
+  }
+
+  fun setGesturePhrase(value: String) {
+    update { it.copy(gesturePhrase = value) }
+    prefs().edit().putString("gesture_phrase", value).apply()
   }
 
   fun setIdleRest(value: Boolean) {
@@ -920,6 +971,8 @@ object Engine {
         sessionStarted = true
         startWatchJob?.cancel()
         startWatchJob = null
+        inputsRetries = 0
+        startInputs(current)
         if (camera == null && cameraOnDemand()) {
           // The camera opens with the wake phrase, so the capture button is free meanwhile.
           if (!voiceActive) startVoice()
@@ -954,6 +1007,7 @@ object Engine {
       }
       DeviceSessionState.PAUSED -> {
         sessionStarted = false
+        stopInputs()
         pauseVoice("The glasses paused the session")
       }
       DeviceSessionState.STOPPED -> {
@@ -1076,12 +1130,220 @@ object Engine {
         // A camera opening in the middle of a conversation may pass through here: not a tap.
         val tapped = streaming || !cameraOnDemand()
         streaming = false
-        if (tapped) pauseVoice("Paused. Tap the temple to continue")
+        if (tapped) onVideoPausedByTap()
       }
       StreamState.STOPPED,
       StreamState.CLOSED -> streaming = false
       else -> Unit
     }
+  }
+
+  /** With gestures on, a double tap may pause the video on its way: that is not a pause. */
+  private fun onVideoPausedByTap() {
+    val pause = { pauseVoice("Paused. Tap the temple to continue") }
+    if (inputs == null) {
+      pause()
+      return
+    }
+    cameraJobs +=
+        scope.launch {
+          delay(TAP_SETTLE_MS)
+          if (streaming) return@launch
+          if (SystemClock.elapsedRealtime() - lastDoubleTapAt > TAP_NEAR_MS + TAP_SETTLE_MS) {
+            pause()
+            return@launch
+          }
+          log("The double tap paused the video, the conversation goes on")
+          if (cameraOnDemand()) {
+            releaseCamera()
+            openCamera()
+          }
+        }
+  }
+
+  // ---- gestures on the temple ----
+
+  /** Asks the glasses to send the touches on the temple here. Main thread only. */
+  private fun startInputs(current: DeviceSession, delayMs: Long = INPUTS_START_DELAY_MS) {
+    if (!_state.value.gestures) return
+    stopInputs()
+    inputsJob =
+        scope.launch {
+          delay(delayMs)
+          if (session !== current || !sessionStarted || !_state.value.gestures) return@launch
+          current
+              .addInputs(
+                  // Only the temple: the capture button keeps taking photos.
+                  InputsConfiguration(sources = setOf(InputSource.CAPTOUCH), consumeBack = false))
+              .onSuccess { added ->
+                inputs = added
+                var wasActive = false
+                launch {
+                  added.state.collect { value ->
+                    if (value == InputsState.ACTIVE) {
+                      wasActive = true
+                      inputsActiveAt = SystemClock.elapsedRealtime()
+                      log("Gestures ready: double tap = ${_state.value.gestureAction.label}")
+                    } else if (value == InputsState.INACTIVE && wasActive) {
+                      // Also its state at birth, hence wasActive. A photo can bring it down.
+                      if (SystemClock.elapsedRealtime() - inputsActiveAt >= INPUTS_STABLE_MS) {
+                        inputsRetries = 0
+                      }
+                      retryInputs(current, "The glasses stopped sending gestures")
+                    }
+                  }
+                }
+                launch {
+                  added.errors.collect { error ->
+                    error?.let { log("Gestures error: ${it.description}") }
+                  }
+                }
+                launch { added.events.collect { onInput(it) } }
+              }
+              .onFailure { error, _ ->
+                val why = "Gestures unavailable: ${error.description}"
+                if (error.toString().contains("PERMISSION", ignoreCase = true)) {
+                  log("$why. Check Developer Mode in Meta AI")
+                } else retryInputs(current, why)
+              }
+        }
+  }
+
+  private fun retryInputs(current: DeviceSession, reason: String) {
+    if (session !== current || !sessionStarted) return
+    if (inputsRetries >= INPUTS_MAX_RETRIES) {
+      log("$reason, not trying again until the next start")
+      stopInputs()
+      return
+    }
+    inputsRetries += 1
+    log("$reason, trying again (${inputsRetries})")
+    startInputs(current, INPUTS_RETRY_DELAY_MS)
+  }
+
+  /** One that ended keeps its place in the session until it is removed. */
+  private fun stopInputs() {
+    inputsJob?.cancel()
+    inputsJob = null
+    if (inputs == null) return
+    inputs = null
+    runCatching { session?.removeInputs() }
+        .onFailure { log("Could not detach the gestures: ${it.message}") }
+  }
+
+  /** Every gesture goes to the log, to learn what each pair of glasses sends. */
+  private fun onInput(event: InputEvent) {
+    val now = SystemClock.elapsedRealtime()
+    // A drag is a stream of positions: one line per second is enough.
+    val quiet = event is InputEvent.Drag && now - lastDragLogAt < 1000
+    if (event is InputEvent.Drag && !quiet) lastDragLogAt = now
+    if (!quiet) log("Gesture received: ${event.toString().take(120)}")
+    inputsRetries = 0
+    if (event is InputEvent.Select) onDoubleTap(now)
+  }
+
+  private fun onDoubleTap(now: Long) {
+    val since = now - lastDoubleTapAt
+    lastDoubleTapAt = now
+    val s = _state.value
+    val busy = liveTools.isNotEmpty() || turnJob?.isActive == true
+    val move =
+        if (!voiceActive || s.enrollingVoice) Gestures.Move.IGNORE
+        else Gestures.decide(s.phase, busy, since)
+    when (move) {
+      Gestures.Move.IGNORE -> log("Double tap ignored (${s.phase.label.lowercase()})")
+      Gestures.Move.CUT -> {
+        log("Double tap: stopping the answer")
+        if (s.liveMode) cutLive() else cutTurn()
+      }
+      Gestures.Move.ACT -> {
+        log("Double tap: ${s.gestureAction.label}")
+        val request = Gestures.request(s.gestureAction, s.gesturePhrase, speechLanguage())
+        if (s.liveMode) gestureLive(request) else gestureTurn(request)
+      }
+    }
+  }
+
+  private fun cutLive() {
+    markLive()
+    if (liveAsking.isNotEmpty()) {
+      live?.cutVoice(restOfAnswer = false)
+      stopLiveAsk("Double tap")
+      return
+    }
+    val looks = liveTools.toMap()
+    if (looks.isEmpty()) {
+      live?.cutVoice(restOfAnswer = true)
+    } else {
+      live?.cutVoice(restOfAnswer = false)
+      looks.forEach { (id, job) ->
+        job.cancel()
+        liveTools.remove(id)
+        live?.sendToolResponse(
+            id, "look", "The user cancelled this. Say only \"Vale\" and wait. Do not look again.")
+      }
+    }
+    update { it.copy(phase = Phase.LISTENING) }
+  }
+
+  private fun cutTurn() {
+    turnJob?.cancel()
+    tts?.stop()
+    AudioRouter.setThinking(false)
+    lastActivityAt = SystemClock.elapsedRealtime()
+    update { it.copy(phase = Phase.LISTENING, partial = "") }
+    turnJob =
+        scope.launch {
+          delay(MIC_HANDOVER_MS)
+          listen()
+        }
+  }
+
+  /** [request] null: just listen, as after the wake phrase. */
+  private fun gestureLive(request: String?) {
+    val key = SecureStore.get(app, GEMINI_KEY) ?: return
+    val current = live
+    if (request == null) {
+      if (current == null) {
+        openLive(key)
+        openCamera()
+      } else {
+        markLive()
+        beep()
+      }
+      return
+    }
+    beep()
+    liveAsksSinceUser = 0
+    val note = Gestures.liveNote(request, hasLook = _state.value.clawMode)
+    if (current == null) {
+      noteForClosedLive(note)
+      openCamera()
+    } else {
+      markLive()
+      current.sendNote(note)
+    }
+  }
+
+  private fun gestureTurn(request: String?) {
+    followUpJob?.cancel()
+    followUpJob = null
+    wakeJob?.cancel()
+    wakeJob = null
+    stt?.cancel()
+    replyTarget = null
+    replyDraft = null
+    lastActivityAt = SystemClock.elapsedRealtime()
+    if (request != null) beep()
+    turnJob =
+        scope.launch {
+          delay(MIC_HANDOVER_MS)
+          when {
+            request == null -> listenFollowUp(force = true)
+            _state.value.clawMode && !PhotoCommand.matches(request) -> runClawTurn(request, look = true)
+            else -> runTurn(request)
+          }
+        }
   }
 
   private fun resumeIfReady() {
@@ -1118,6 +1380,7 @@ object Engine {
     liveDrops = 0
     liveTurnDone = true
     AudioRouter.disable(app)
+    stopInputs()
     sessionJobs.forEach { it.cancel() }
     sessionJobs.clear()
     cameraJobs.forEach { it.cancel() }
@@ -1150,6 +1413,7 @@ object Engine {
   /** Closes the session and pauses the voice, but keeps the conversation on so it can reconnect. */
   private fun teardownSession() {
     pauseVoice("Glasses disconnected")
+    stopInputs()
     startWatchJob?.cancel()
     startWatchJob = null
     sessionJobs.forEach { it.cancel() }
@@ -1829,7 +2093,7 @@ object Engine {
           .trim()
 
   /** MetaClaw: one question to the bridge, the whole answer spoken when it arrives. */
-  private suspend fun runClawTurn(question: String) {
+  private suspend fun runClawTurn(question: String, look: Boolean = false) {
     val startedAt = SystemClock.elapsedRealtime()
     update {
       it.copy(
@@ -1841,7 +2105,7 @@ object Engine {
           error = null,
       )
     }
-    val jpeg = if (wantsPicture(question)) withContext(Dispatchers.Default) { acquireFrame() } else null
+    val jpeg = if (look || wantsPicture(question)) withContext(Dispatchers.Default) { acquireFrame() } else null
     if (jpeg != null) {
       val preview = withContext(Dispatchers.Default) { Frames.preview(jpeg) }
       update { it.copy(frame = preview, frameInfo = Frames.info) }
@@ -2218,7 +2482,8 @@ object Engine {
               MediaWatch.beep(starting = false)
               // Let Gemini's microphone go before the wake listener takes it.
               delay(500)
-              liveWaitWake(key)
+              // Something else (a gesture, a message) may have opened it meanwhile.
+              if (live == null) liveWaitWake(key)
               return@launch
             }
           }
@@ -2424,9 +2689,9 @@ object Engine {
   }
 
   /** "Para" while the agent thinks: drops the question and tells Gemini not to insist. */
-  private fun stopLiveAsk() {
+  private fun stopLiveAsk(why: String = "Stop word heard") {
     if (liveAsking.isEmpty()) return
-    log("Stop word heard, question dropped")
+    log("$why, question dropped")
     val dropped = liveAsking.toMap()
     liveAsking.clear()
     dropped.forEach { (id, session) ->
